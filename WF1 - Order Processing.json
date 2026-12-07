@@ -1,0 +1,705 @@
+{
+  "name": "WF1 - Order Processing",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "order",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "03016a89-b7e5-493d-bc14-c903049874aa",
+      "name": "Webhook - Order",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        304
+      ],
+      "webhookId": "e83dde8c-200b-496b-9d4b-a6ffc3f1176e",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "8tUEjnpPmr45WfNY",
+          "name": "E-comerch"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Normalize & Validate - WF1\n// Normalizes phone + SKU, builds the idempotency key, and collects ALL validation errors (not just the first).\nconst item = $input.first().json;\nconst raw = (item.body && typeof item.body === 'object') ? item.body : item;\n\nconst AR = '٠١٢٣٤٥٦٧٨٩', FA = '۰۱۲۳۴۵۶۷۸۹';\nconst toLatin = (s) => String(s ?? '').replace(/[٠-٩]/g, d => AR.indexOf(d)).replace(/[۰-۹]/g, d => FA.indexOf(d));\nconst str = (v) => (v === undefined || v === null) ? '' : String(v).trim();\nconst errors = [];\n\n// ---- SHA-256 (pure JS, so no NODE_FUNCTION_ALLOW_BUILTIN setting is needed) ----\nfunction sha256(input) {\n  const K = [0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];\n  const rr = (v, a) => (v >>> a) | (v << (32 - a));\n  const bytes = Array.from(new TextEncoder().encode(input));\n  const bitLen = bytes.length * 8;\n  bytes.push(0x80);\n  while (bytes.length % 64 !== 56) bytes.push(0);\n  for (let i = 7; i >= 0; i--) bytes.push(i >= 4 ? 0 : (bitLen >>> (i * 8)) & 255);\n  let H = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];\n  for (let o = 0; o < bytes.length; o += 64) {\n    const w = new Array(64);\n    for (let i = 0; i < 16; i++) w[i] = (bytes[o+4*i] << 24) | (bytes[o+4*i+1] << 16) | (bytes[o+4*i+2] << 8) | bytes[o+4*i+3];\n    for (let i = 16; i < 64; i++) {\n      const s0 = rr(w[i-15],7) ^ rr(w[i-15],18) ^ (w[i-15] >>> 3);\n      const s1 = rr(w[i-2],17) ^ rr(w[i-2],19) ^ (w[i-2] >>> 10);\n      w[i] = (w[i-16] + s0 + w[i-7] + s1) | 0;\n    }\n    let [a,b,c,d,e,f,g,h] = H;\n    for (let i = 0; i < 64; i++) {\n      const S1 = rr(e,6) ^ rr(e,11) ^ rr(e,25);\n      const ch = (e & f) ^ (~e & g);\n      const t1 = (h + S1 + ch + K[i] + w[i]) | 0;\n      const S0 = rr(a,2) ^ rr(a,13) ^ rr(a,22);\n      const maj = (a & b) ^ (a & c) ^ (b & c);\n      const t2 = (S0 + maj) | 0;\n      h = g; g = f; f = e; e = (d + t1) | 0; d = c; c = b; b = a; a = (t1 + t2) | 0;\n    }\n    const s = [a,b,c,d,e,f,g,h];\n    H = H.map((v, i) => (v + s[i]) | 0);\n  }\n  return H.map(v => (v >>> 0).toString(16).padStart(8, '0')).join('');\n}\n\n// ---- name (optional, 2-80 chars when present) ----\nconst name = str(raw.name).replace(/\\s+/g, ' ');\nif (name && (name.length < 2 || name.length > 80)) errors.push('الاسم لازم يكون من 2 إلى 80 حرف');\n\n// ---- phone: accepts 01xxxxxxxxx, +20 1xxxxxxxxx, 0020..., Arabic digits ----\nlet p = toLatin(raw.phone).replace(/[\\s\\-().]/g, '');\nif (p.startsWith('+')) p = p.slice(1);\nif (p.startsWith('00')) p = p.slice(2);\nif (/^01[0125][0-9]{8}$/.test(p)) p = '20' + p.slice(1);\nconst phone = '+' + p;\nif (!str(raw.phone)) errors.push('رقم الهاتف مطلوب');\nelse if (!/^\\+201[0125][0-9]{8}$/.test(phone)) errors.push('رقم الهاتف غير صالح (لازم رقم مصري مثل 01012345678)');\n\n// ---- email (optional) ----\nconst email = str(raw.email).toLowerCase();\nif (email && !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$/.test(email)) errors.push('البريد الإلكتروني غير صالح');\n\n// ---- address ----\nconst address = str(raw.address).replace(/\\s+/g, ' ');\nif (!address) errors.push('العنوان مطلوب');\nelse if (address.length > 300) errors.push('العنوان طويل جدًا (الحد 300 حرف)');\n\n// ---- source + external id ----\nconst source = str(raw.source) || 'webhook';\nif (!/^[A-Za-z0-9_.-]{1,30}$/.test(source)) errors.push('source غير صالح (حروف إنجليزية وأرقام فقط، حتى 30)');\nconst extId = str(raw.external_order_id);\nif (extId.length > 100) errors.push('external_order_id طويل جدًا (الحد 100)');\n\n// ---- items: 1..20, qty integer 1..100, SKU pattern ----\nconst items = [];\nif (!Array.isArray(raw.items) || raw.items.length === 0) {\n  errors.push('لازم يكون في بند واحد على الأقل');\n} else if (raw.items.length > 20) {\n  errors.push('الحد الأقصى 20 بند في الطلب');\n} else {\n  raw.items.forEach((it, idx) => {\n    const n = idx + 1;\n    const sku = str(it && it.sku).toUpperCase();\n    const qRaw = it ? toLatin(it.quantity).trim() : '';\n    const qty = Number(qRaw);\n    let ok = true;\n    if (!/^[A-Z0-9-]{3,20}$/.test(sku)) { errors.push(`بند ${n}: كود المنتج (SKU) غير صالح`); ok = false; }\n    if (qRaw === '' || typeof (it && it.quantity) === 'boolean' || !Number.isInteger(qty) || qty < 1 || qty > 100) {\n      errors.push(`بند ${n}: الكمية لازم تكون رقم صحيح من 1 إلى 100`); ok = false;\n    }\n    if (ok) items.push({ sku, quantity: qty });\n  });\n}\n\n// ---- idempotency key ----\nconst today = new Date().toISOString().slice(0, 10);   // daily bucket for content-hash keys\nlet idempotency_key = null;\nif (extId) {\n  idempotency_key = `${source}:${extId}`;\n} else if (errors.length === 0) {\n  const merged = {};\n  items.forEach(i => { merged[i.sku] = (merged[i.sku] || 0) + i.quantity; });\n  const canon = Object.keys(merged).sort().map(k => [k, merged[k]]);\n  idempotency_key = 'sha256:' + sha256(JSON.stringify({ d: today, phone, address, items: canon }));\n}\n\nconst rawStr = JSON.stringify(raw ?? {});\nreturn [{ json: {\n  valid: errors.length === 0,\n  errors,\n  idempotency_key,\n  source,\n  external_order_id: extId,\n  reject_payload: rawStr.length > 20000 ? { truncated: true } : raw,\n  db_payload: errors.length ? null : {\n    idempotency_key,\n    source,\n    external_order_id: extId,\n    customer: { name, phone, email },\n    address,\n    items\n  }\n}}];\n"
+      },
+      "id": "c1b97872-2fd5-4c20-8fe1-76b5e8bc042d",
+      "name": "Normalize & Validate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        256,
+        304
+      ],
+      "notesInFlow": true,
+      "notes": "Normalizes phone/SKU, builds idempotency key, collects ALL validation errors. No AI."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "c178119f-4dc2-4c82-93d4-92abbdc61267",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "6f453556-6e0f-49fa-b976-a91040f91688",
+      "name": "Schema Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        496,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO rejected_orders (idempotency_key, external_order_id, source, stage, reasons, payload)\nVALUES (NULLIF($1::text,''), NULLIF($2::text,''), NULLIF($3::text,''), 'VALIDATION', $4::jsonb, $5::jsonb)\nRETURNING id;",
+        "options": {
+          "queryReplacement": "={{ [$json.idempotency_key ?? '', $json.external_order_id ?? '', $json.source ?? '', JSON.stringify($json.errors), JSON.stringify($json.reject_payload ?? {})] }}"
+        }
+      },
+      "id": "dc26fa2f-1436-41c0-95ef-942bcc92ad2c",
+      "name": "Save Rejected (Validation)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        736,
+        496
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "alwaysOutputData": true,
+      "notesInFlow": true,
+      "credentials": {
+        "postgres": {
+          "id": "QW0nNcSr9cAm610V",
+          "name": "Postgres account 3"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "notes": "Best effort: a failure here must never block the 422 reply."
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { status: 'REJECTED', reasons: $('Normalize & Validate').first().json.errors } }}",
+        "options": {
+          "responseCode": 422
+        }
+      },
+      "id": "8085de9a-5dcc-4be6-8efd-1f7f2d46ea08",
+      "name": "Respond 422 - Invalid",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        976,
+        496
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT fn_process_order($1::jsonb) AS result;",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json.db_payload)] }}"
+        }
+      },
+      "id": "864f9322-5843-4841-a89b-aab2c6a7b18e",
+      "name": "Process Order (DB)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        736,
+        208
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notesInFlow": true,
+      "credentials": {
+        "postgres": {
+          "id": "QW0nNcSr9cAm610V",
+          "name": "Postgres account 3"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "notes": "Idempotent DB function: retrying is safe (same key => DUPLICATE, never a second order)."
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { status: 'ERROR', message: 'الخدمة غير متاحة مؤقتًا، حاول مرة أخرى بعد قليل' } }}",
+        "options": {
+          "responseCode": 503
+        }
+      },
+      "id": "e4ed5aec-8036-46db-9963-b7aa89c77104",
+      "name": "Respond 503 - DB Unavailable",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        928,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "errorMessage": "={{ 'WF1 CRITICAL DB_UNAVAILABLE key=' + $('Normalize & Validate').first().json.idempotency_key }}"
+      },
+      "id": "f9ea57a6-1813-4b51-897f-ffd4e8890420",
+      "name": "Raise Error - DB Unavailable",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1168,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "6d508b7c-03c7-4658-a3fa-beebcb698a81",
+                    "leftValue": "={{ $json.result.status }}",
+                    "rightValue": "CREATED",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "CREATED"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "07a5f340-c320-4699-925b-0fa39c40db7f",
+                    "leftValue": "={{ $json.result.status }}",
+                    "rightValue": "DUPLICATE",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "DUPLICATE"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "3001a452-7574-44e9-8d91-a9ba73d11767",
+                    "leftValue": "={{ $json.result.status }}",
+                    "rightValue": "REJECTED",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "REJECTED"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "UNEXPECTED"
+        }
+      },
+      "id": "4bbc0bd8-7d76-450d-8394-d48d90a7b8cb",
+      "name": "Order Status?",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        976,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO rejected_orders (idempotency_key, external_order_id, source, stage, reasons, payload)\nVALUES (NULLIF($1::text,''), NULLIF($2::text,''), NULLIF($3::text,''), 'DATABASE', $4::jsonb, $5::jsonb)\nRETURNING id;",
+        "options": {
+          "queryReplacement": "={{ [$('Normalize & Validate').first().json.idempotency_key ?? '', $('Normalize & Validate').first().json.external_order_id ?? '', $('Normalize & Validate').first().json.source ?? '', JSON.stringify($json.result.reasons ?? []), JSON.stringify($('Normalize & Validate').first().json.reject_payload ?? {})] }}"
+        }
+      },
+      "id": "cf12b89f-764f-48eb-b840-2912a5a75e34",
+      "name": "Save Rejected (DB)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1264,
+        400
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "QW0nNcSr9cAm610V",
+          "name": "Postgres account 3"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { status: 'REJECTED', reasons: $('Process Order (DB)').first().json.result.reasons } }}",
+        "options": {
+          "responseCode": 409
+        }
+      },
+      "id": "929696bc-13ce-4ea1-a83f-13de13135888",
+      "name": "Respond 409 - Rejected",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1488,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { status: 'DUPLICATE', order_id: $('Process Order (DB)').first().json.result.order_id, message: 'تم استلام هذا الطلب من قبل' } }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "0ae69f78-0475-4d02-8460-2e70faa17fe2",
+      "name": "Respond 200 - Duplicate",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1264,
+        224
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { status: 'CREATED', order_id: $('Process Order (DB)').first().json.result.order_id, total_amount: $('Process Order (DB)').first().json.result.total_amount } }}",
+        "options": {
+          "responseCode": 201
+        }
+      },
+      "id": "7e20b3c8-8190-477a-aabf-e234c3c2c0ba",
+      "name": "Respond 201 - Created",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1264,
+        64
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "0fd14f03-44ac-43f2-ac01-040eb6a725a7",
+              "name": "order_id",
+              "value": "={{ $('Process Order (DB)').first().json.result.order_id }}",
+              "type": "number"
+            },
+            {
+              "id": "6532e646-3f3d-454a-9e72-2a0e37d20051",
+              "name": "event_type",
+              "value": "CONFIRMED",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "2fc87b7d-1984-4e2c-9d40-2d4356349a69",
+      "name": "Build WF4 Input",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1488,
+        64
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "BRR7jPxrOY7cZFAF",
+          "mode": "id",
+          "cachedResultUrl": "/workflow/BRR7jPxrOY7cZFAF"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "b10ee2e5-625a-487e-a43b-d4c508fcef7f",
+      "name": "Execute WF4 - Confirmation",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1728,
+        64
+      ],
+      "notesInFlow": true,
+      "onError": "continueRegularOutput",
+      "notes": "Customer already got the 201. A WF4 failure must not stop the stock-low check (WF4 reports its own errors to WF6)."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "6f854fa3-c48c-4ea1-8e4f-90ed643ef01d",
+              "leftValue": "={{ ($('Process Order (DB)').first().json.result.stock_low || []).length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "cde7474d-103c-47dd-85e4-624de900fd5a",
+      "name": "Low Stock?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1968,
+        64
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "wP3JhzuLdmhtdFbP",
+          "mode": "id",
+          "cachedResultUrl": "/workflow/wP3JhzuLdmhtdFbP"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "id": "a5e05ce4-d153-4f93-b8ac-21a04ce23720",
+      "name": "Execute WF2 - Inventory",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        2192,
+        48
+      ],
+      "notesInFlow": true,
+      "onError": "continueRegularOutput",
+      "notes": "DISABLED until WF2 is built. Then set its workflow ID and enable."
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { status: 'ERROR', message: 'خطأ غير متوقع' } }}",
+        "options": {
+          "responseCode": 500
+        }
+      },
+      "id": "ef3c8de7-4ea6-4d7c-b9d3-91ee65ee9be5",
+      "name": "Respond 500 - Unexpected",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1280,
+        592
+      ]
+    },
+    {
+      "parameters": {
+        "errorMessage": "={{ 'WF1 CRITICAL UNEXPECTED_DB_RESULT key=' + $('Normalize & Validate').first().json.idempotency_key }}"
+      },
+      "id": "40c4ce13-03bd-4b24-934b-94629f8f4da1",
+      "name": "Raise Error - Unexpected Result",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1520,
+        592
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook - Order": {
+      "main": [
+        [
+          {
+            "node": "Normalize & Validate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize & Validate": {
+      "main": [
+        [
+          {
+            "node": "Schema Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schema Valid?": {
+      "main": [
+        [
+          {
+            "node": "Process Order (DB)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Save Rejected (Validation)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Rejected (Validation)": {
+      "main": [
+        [
+          {
+            "node": "Respond 422 - Invalid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Process Order (DB)": {
+      "main": [
+        [
+          {
+            "node": "Order Status?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 503 - DB Unavailable",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond 503 - DB Unavailable": {
+      "main": [
+        [
+          {
+            "node": "Raise Error - DB Unavailable",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Order Status?": {
+      "main": [
+        [
+          {
+            "node": "Respond 201 - Created",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 200 - Duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Save Rejected (DB)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 500 - Unexpected",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Rejected (DB)": {
+      "main": [
+        [
+          {
+            "node": "Respond 409 - Rejected",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond 201 - Created": {
+      "main": [
+        [
+          {
+            "node": "Build WF4 Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build WF4 Input": {
+      "main": [
+        [
+          {
+            "node": "Execute WF4 - Confirmation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute WF4 - Confirmation": {
+      "main": [
+        [
+          {
+            "node": "Low Stock?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Low Stock?": {
+      "main": [
+        [
+          {
+            "node": "Execute WF2 - Inventory",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond 500 - Unexpected": {
+      "main": [
+        [
+          {
+            "node": "Raise Error - Unexpected Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "d989026b-ac7d-4ba8-b8f0-1f00a284e966",
+  "meta": {
+    "instanceId": "dbd2aab8bc63b2ccf4ce4bfec471f076db2943fc59fc019295a95cbb85226bd5"
+  },
+  "nodeGroups": [],
+  "id": "Waat0hFgvLslG2v4",
+  "tags": []
+}
