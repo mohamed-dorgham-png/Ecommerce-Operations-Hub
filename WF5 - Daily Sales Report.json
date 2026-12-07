@@ -1,0 +1,779 @@
+{
+  "name": "WF5 - Daily Sales Report",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      },
+      "id": "04c882f8-b5cf-4e03-9fb2-5a9ce10a75d9",
+      "name": "Schedule - Daily 08:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -384,
+        -720
+      ],
+      "notesInFlow": true,
+      "notes": "08:00 Cairo (workflow timezone). Reports YESTERDAY."
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 8,
+              "triggerAtMinute": 15
+            }
+          ]
+        }
+      },
+      "id": "95fc6183-d3b6-4e63-91a9-a677582e8400",
+      "name": "Schedule - Retry 08:15",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -384,
+        -560
+      ],
+      "notesInFlow": true,
+      "notes": "The single retry. Harmless when 08:00 already recorded the report (the 'Not Sent Yet?' check skips it)."
+    },
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "id": "ca3f8a22-a01c-4303-a776-ea207e178010",
+      "name": "Execute Workflow Trigger",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -384,
+        -400
+      ],
+      "notesInFlow": true,
+      "disabled": true,
+      "notes": "Optional input: report_date (YYYY-MM-DD), force (true) - for a future /report command."
+    },
+    {
+      "parameters": {},
+      "id": "7e898089-f178-4c03-a3a0-883bb7287ebf",
+      "name": "Manual Trigger (test)",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -384,
+        -240
+      ],
+      "notesInFlow": true,
+      "notes": "Edit the pinned JSON: report_date '' = yesterday, or e.g. '2026-12-05'. force:true re-creates an existing report."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Set Report Params - default = yesterday (Cairo). Returns refused/reason instead of throwing, so the \"Date OK?\" gate shows it.\nconst inp = $input.first()?.json || {};\nconst src = (inp.body && typeof inp.body === 'object') ? inp.body : inp;\n\nconst todayCairo = new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' });   // YYYY-MM-DD\nconst addDays = (s, n) => {\n  const [y, m, d] = s.split('-').map(Number);\n  const dt = new Date(Date.UTC(y, m - 1, d));\n  dt.setUTCDate(dt.getUTCDate() + n);\n  return dt.toISOString().slice(0, 10);\n};\nconst req = String(src.report_date ?? '').trim();\nconst force = [true, 'true', 1, '1', 'yes'].includes(src.force);\n\nlet report_date = addDays(todayCairo, -1), refused = false, reason = '';\nif (req) {\n  const valid = /^\\d{4}-\\d{2}-\\d{2}$/.test(req) && addDays(req, 0) === req;\n  if (!valid) { refused = true; reason = 'INVALID_DATE: ' + req + ' (الصيغة المطلوبة YYYY-MM-DD)'; }\n  else if (req > todayCairo) { refused = true; reason = 'FUTURE_DATE_REFUSED: ' + req; }\n  else report_date = req;\n}\nreturn [{ json: { report_date, force, refused, reason, today: todayCairo } }];\n"
+      },
+      "id": "5d869fe1-babb-4cd5-96b2-ff9230ea0da9",
+      "name": "Set Report Params",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -128,
+        -512
+      ],
+      "notesInFlow": true,
+      "notes": "Default = yesterday (Cairo). Flags invalid or future dates."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "49c86e35-c42e-48b2-a96c-5f1b060c177d",
+              "leftValue": "={{ $json.refused === false }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "4e820ae1-50d7-4ff0-9aad-28ccc1f1f1e7",
+      "name": "Date OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        112,
+        -512
+      ]
+    },
+    {
+      "parameters": {
+        "errorMessage": "={{ 'WF5 ' + $json.reason }}"
+      },
+      "id": "0523b58d-d3bf-4c3e-89e4-6c6cc7094da6",
+      "name": "Refuse Date",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        352,
+        -320
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT EXISTS (SELECT 1 FROM daily_reports WHERE report_date = $1::date) AS already_sent;",
+        "options": {
+          "queryReplacement": "={{ [$('Set Report Params').first().json.report_date] }}"
+        }
+      },
+      "id": "40e2d624-3603-4d8f-9837-7d91ab44f111",
+      "name": "Check Already Sent",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        352,
+        -512
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "QW0nNcSr9cAm610V",
+          "name": "Postgres account 3"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "44832cd4-0853-403e-8a34-517a7bafe615",
+              "leftValue": "={{ $json.already_sent === false || $('Set Report Params').first().json.force === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "342ed638-41cd-4597-a472-0ca1bc21a53c",
+      "name": "Not Sent Yet?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        592,
+        -512
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "54e4b220-dc19-4e4f-ba0b-5b5a6169589f",
+      "name": "Skipped - Already Sent",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        832,
+        -640
+      ],
+      "notesInFlow": true,
+      "notes": "Idempotent: a day is reported once unless force=true."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH bounds AS (\n  SELECT ($1::date)::timestamp AT TIME ZONE 'Africa/Cairo'        AS d_from,\n         ($1::date + 1)::timestamp AT TIME ZONE 'Africa/Cairo'    AS d_to\n), day_orders AS (\n  SELECT o.id, o.status, o.total_amount\n    FROM orders o, bounds b\n   WHERE o.created_at >= b.d_from AND o.created_at < b.d_to\n), summary AS (\n  SELECT count(*) FILTER (WHERE status <> 'CANCELLED')                          AS total_orders,\n         COALESCE(sum(total_amount) FILTER (WHERE status <> 'CANCELLED'), 0)    AS revenue,\n         count(*) FILTER (WHERE status = 'CANCELLED')                           AS cancelled_orders\n    FROM day_orders\n), top AS (\n  SELECT p.sku, p.name, sum(i.quantity)::int AS qty, sum(i.quantity * i.unit_price) AS revenue\n    FROM order_items i\n    JOIN day_orders d ON d.id = i.order_id AND d.status <> 'CANCELLED'\n    JOIN products p   ON p.id = i.product_id\n   GROUP BY p.sku, p.name\n   ORDER BY qty DESC, revenue DESC, p.name\n   LIMIT 5\n), rej AS (\n  SELECT r.id, r.reasons\n    FROM rejected_orders r, bounds b\n   WHERE r.created_at >= b.d_from AND r.created_at < b.d_to\n), reasons AS (\n  SELECT reason, count(*)::int AS cnt\n    FROM (\n      SELECT CASE\n               WHEN jsonb_typeof(e) = 'string' THEN regexp_replace(e #>> '{}', '^بند [0-9]+: ', '')\n               ELSE CASE e->>'code'\n                      WHEN 'INSUFFICIENT_STOCK' THEN 'المخزون غير كافٍ'\n                      WHEN 'UNKNOWN_SKU'        THEN 'منتج غير موجود'\n                      WHEN 'INACTIVE_PRODUCT'   THEN 'منتج غير متاح'\n                      WHEN 'INVALID_QUANTITY'   THEN 'كمية غير صالحة'\n                      WHEN 'INVALID_PHONE'      THEN 'رقم الهاتف غير صالح'\n                      WHEN 'MISSING_ADDRESS'    THEN 'العنوان مطلوب'\n                      WHEN 'NO_ITEMS'           THEN 'لا توجد بنود في الطلب'\n                      ELSE COALESCE(e->>'code', 'غير معروف')\n                    END\n             END AS reason\n        FROM rej, jsonb_array_elements(CASE WHEN jsonb_typeof(rej.reasons) = 'array' THEN rej.reasons ELSE '[]'::jsonb END) AS e\n    ) x\n   GROUP BY reason\n   ORDER BY cnt DESC, reason\n), low AS (\n  SELECT l.sku, l.name, l.stock_qty, l.reorder_level, l.supplier_name,\n         EXISTS (SELECT 1 FROM po_items pi WHERE pi.product_id = l.product_id AND pi.is_active) AS po_pending\n    FROM v_low_stock l\n)\nSELECT (SELECT total_orders     FROM summary) AS total_orders,\n       (SELECT revenue          FROM summary) AS revenue,\n       (SELECT cancelled_orders FROM summary) AS cancelled_orders,\n       (SELECT count(*)         FROM rej)     AS rejected_count,\n       COALESCE((SELECT jsonb_agg(to_jsonb(t) ORDER BY t.qty DESC, t.revenue DESC, t.name) FROM top t), '[]'::jsonb) AS top_products,\n       COALESCE((SELECT jsonb_agg(to_jsonb(r) ORDER BY r.cnt DESC, r.reason) FROM reasons r), '[]'::jsonb)           AS rejection_reasons,\n       COALESCE((SELECT jsonb_agg(to_jsonb(l) ORDER BY (l.stock_qty - l.reorder_level), l.name) FROM low l), '[]'::jsonb) AS low_stock;",
+        "options": {
+          "queryReplacement": "={{ [$('Set Report Params').first().json.report_date] }}"
+        }
+      },
+      "id": "4c97278e-89b9-4087-8070-97c10042bf47",
+      "name": "Compute Report Data",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        832,
+        -432
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notesInFlow": true,
+      "credentials": {
+        "postgres": {
+          "id": "QW0nNcSr9cAm610V",
+          "name": "Postgres account 3"
+        }
+      },
+      "notes": "Orders, revenue, top 5, rejections + reasons, low stock in ONE statement. Cairo-midnight day boundaries. Replaces the 3 chained queries (a multi-row node in a chain re-runs every node after it)."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build Report - numbers come ONLY from the SQL result; this node formats them (no AI).\nconst r = $input.first().json;\nconst date = $('Set Report Params').first().json.report_date;\n\nconst num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };\nconst r2 = (n) => Math.round(n * 100) / 100;\nconst money = (n) => Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });\nconst esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\"/g, '&quot;');\nconst arr = (v) => Array.isArray(v) ? v : (typeof v === 'string' ? JSON.parse(v) : []);\n\nconst total_orders = num(r.total_orders), revenue = r2(num(r.revenue));\nconst cancelled = num(r.cancelled_orders), rejected = num(r.rejected_count);\nconst avg = total_orders ? r2(revenue / total_orders) : 0;\nconst top = arr(r.top_products).map(t => ({ sku: String(t.sku), name: String(t.name), qty: num(t.qty), revenue: r2(num(t.revenue)) }));\nconst reasons = arr(r.rejection_reasons).map(x => ({ reason: String(x.reason), count: num(x.cnt) }));\nconst low = arr(r.low_stock).map(l => ({ sku: String(l.sku), name: String(l.name), stock_qty: num(l.stock_qty),\n  reorder_level: num(l.reorder_level), supplier_name: l.supplier_name ? String(l.supplier_name) : '—', po_pending: !!l.po_pending }));\n\nconst [y, m, d] = date.split('-');\nconst date_ar = `${d}/${m}/${y}`;\nconst LOW_MAX = 15, REASON_MAX = 5;\n\n// ---------- chat / email text (html = escaped for Telegram parse_mode HTML) ----------\nconst text = (e) => {\n  const f = e ? esc : (x) => String(x);\n  const L = [];\n  L.push(`📊 ${e ? '<b>' : ''}تقرير المبيعات — ${date_ar}${e ? '</b>' : ''}`, '');\n  if (total_orders === 0 && rejected === 0 && cancelled === 0) L.push('لا توجد طلبات في هذا اليوم.', '');\n  L.push(`✅ الطلبات المؤكدة: ${total_orders}`, `💰 الإيرادات: ${money(revenue)} جنيه`);\n  if (total_orders) L.push(`🧾 متوسط قيمة الطلب: ${money(avg)} جنيه`);\n  L.push(`❌ الطلبات المرفوضة: ${rejected}`);\n  if (cancelled) L.push(`🚫 الطلبات الملغاة: ${cancelled}`);\n  if (top.length) {\n    L.push('', '🏆 الأكثر مبيعًا:');\n    top.forEach((t, i) => L.push(`${i + 1}. ${f(t.name)} (${f(t.sku)}) — ${t.qty} قطعة — ${money(t.revenue)} جنيه`));\n  }\n  if (reasons.length) {\n    L.push('', '🔎 أسباب الرفض:');\n    reasons.slice(0, REASON_MAX).forEach(x => L.push(`• ${f(x.reason)} × ${x.count}`));\n    if (reasons.length > REASON_MAX) L.push(`… و ${reasons.length - REASON_MAX} سبب آخر`);\n  }\n  if (low.length) {\n    L.push('', `⚠️ تحت حد إعادة الطلب (${low.length}):`);\n    low.slice(0, LOW_MAX).forEach(x => L.push(`• ${f(x.name)} — ${x.stock_qty} من ${x.reorder_level}` + (x.po_pending ? ' (أمر شراء قيد الانتظار)' : '')));\n    if (low.length > LOW_MAX) L.push(`… و ${low.length - LOW_MAX} منتج آخر`);\n  } else L.push('', '✅ لا توجد منتجات تحت حد إعادة الطلب.');\n  return L.join('\\n');\n};\n\n// ---------- Excel: ONE flat table with a header row (filter / pivot friendly) ----------\nconst row = (section, item, qty, value, note) => ({\n  'التاريخ': date_ar, 'القسم': section, 'البند': item,\n  'الكمية': qty === undefined ? '' : qty, 'القيمة': value === undefined ? '' : value, 'ملاحظة': note || ''\n});\nconst excel_rows = [\n  row('ملخص', 'الطلبات المؤكدة', total_orders),\n  row('ملخص', 'الإيرادات (جنيه)', undefined, revenue),\n  row('ملخص', 'متوسط قيمة الطلب (جنيه)', undefined, avg),\n  row('ملخص', 'الطلبات المرفوضة', rejected),\n  row('ملخص', 'الطلبات الملغاة', cancelled),\n  ...top.map(t => row('الأكثر مبيعًا', `${t.name} (${t.sku})`, t.qty, t.revenue)),\n  ...reasons.map(x => row('أسباب الرفض', x.reason, x.count)),\n  ...low.map(x => row('تحت حد إعادة الطلب', `${x.name} (${x.sku})`, x.stock_qty, undefined,\n        `حد إعادة الطلب ${x.reorder_level} — المورد: ${x.supplier_name}` + (x.po_pending ? ' — أمر شراء قيد الانتظار' : '')))\n];\n\n// ---------- compact caption for the first Telegram file (Telegram limit: 1024 chars) ----------\nconst cut = (s, n) => (String(s).length > n ? String(s).slice(0, n - 1) + '…' : String(s));\nconst capLines = [\n  `📊 <b>تقرير مبيعات ${date_ar}</b>`,\n  `✅ الطلبات المؤكدة: ${total_orders}`,\n  `💰 الإيرادات: ${money(revenue)} جنيه`,\n  ...(total_orders ? [`🧾 متوسط الطلب: ${money(avg)} جنيه`] : []),\n  `❌ المرفوضة: ${rejected}` + (cancelled ? ` | 🚫 الملغاة: ${cancelled}` : ''),\n  `⚠️ تحت حد إعادة الطلب: ${low.length}`\n];\nif (top.length) capLines.push(`🏆 الأكثر مبيعًا: ` + top.slice(0, 3).map(t => `${esc(cut(t.name, 30))} (${t.qty})`).join('، '));\nlet caption = capLines.join('\\n');\nif (caption.length > 1000) caption = capLines.slice(0, -1).join('\\n');\n\n// ---------- PDF (HTML) ----------\nconst table = (head, body) => `<table><thead><tr>${head.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${body.map(r => `<tr>${r.map(c => `<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;\nconst kpi = (label, value) => `<div class=\"kpi\"><div class=\"v\">${esc(value)}</div><div class=\"l\">${esc(label)}</div></div>`;\nconst html = `<!doctype html><html lang=\"ar\" dir=\"rtl\"><head><meta charset=\"utf-8\"><title>تقرير المبيعات ${esc(date_ar)}</title><style>\nbody{font-family:'Noto Naskh Arabic','Noto Sans Arabic','DejaVu Sans',Arial,sans-serif;color:#1a1a1a;margin:28px;font-size:13px}\nh1{margin:0;font-size:26px} h2{font-size:16px;margin:26px 0 6px;border-bottom:2px solid #ddd;padding-bottom:4px}\n.sub{color:#666;margin:4px 0 18px}.kpis{display:flex;gap:10px}.kpi{flex:1;border:1px solid #ccc;border-radius:6px;padding:10px;text-align:center}\n.kpi .v{font-size:20px;font-weight:bold}.kpi .l{color:#555;margin-top:2px}\ntable{width:100%;border-collapse:collapse;margin-top:6px}th,td{border:1px solid #bbb;padding:6px 8px;text-align:right}th{background:#f0f0f0}\n.none{color:#777;margin-top:6px}.foot{margin-top:30px;color:#777;font-size:11px}</style></head><body>\n<h1>تقرير المبيعات اليومي</h1><div class=\"sub\">التاريخ: ${esc(date_ar)}</div>\n<div class=\"kpis\">${kpi('الطلبات المؤكدة', total_orders)}${kpi('الإيرادات (جنيه)', money(revenue))}${kpi('متوسط قيمة الطلب', money(avg))}${kpi('الطلبات المرفوضة', rejected)}</div>\n${cancelled ? `<div class=\"sub\">الطلبات الملغاة (غير محسوبة في الإيرادات): ${cancelled}</div>` : ''}\n<h2>أكثر 5 منتجات مبيعًا</h2>${top.length ? table(['#', 'الكود', 'الصنف', 'الكمية', 'الإيرادات (جنيه)'], top.map((t, i) => [i + 1, t.sku, t.name, t.qty, money(t.revenue)])) : '<div class=\"none\">لا توجد مبيعات.</div>'}\n<h2>أسباب رفض الطلبات</h2>${reasons.length ? table(['السبب', 'العدد'], reasons.map(x => [x.reason, x.count])) : '<div class=\"none\">لا توجد طلبات مرفوضة.</div>'}\n<h2>منتجات تحت حد إعادة الطلب</h2>${low.length ? table(['الكود', 'الصنف', 'المتاح', 'حد إعادة الطلب', 'المورد', 'أمر شراء'], low.map(x => [x.sku, x.name, x.stock_qty, x.reorder_level, x.supplier_name, x.po_pending ? 'قيد الانتظار' : '—'])) : '<div class=\"none\">لا توجد منتجات تحت الحد.</div>'}\n<div class=\"foot\">صدر آليًا من نظام الطلبات — الأرقام محسوبة من قاعدة البيانات مباشرة.</div></body></html>`;\n\nconst binary = { html: await this.helpers.prepareBinaryData(Buffer.from(html, 'utf8'), 'index.html', 'text/html') };\nreturn [{ json: {\n  report_date: date, date_ar,\n  total_orders, revenue, rejected_count: rejected, cancelled_orders: cancelled,\n  caption, summary_plain: text(false),\n  email_subject: `تقرير المبيعات اليومي — ${date_ar}`,\n  excel_rows,\n  data: { summary: { total_orders, revenue, avg_order_value: avg, rejected_count: rejected, cancelled_orders: cancelled },\n          top_products: top, rejection_reasons: reasons, low_stock: low }\n}, binary }];\n"
+      },
+      "id": "076c154d-8a74-4201-8719-6b19ba02c413",
+      "name": "Build Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1072,
+        -432
+      ],
+      "notesInFlow": true,
+      "notes": "Formats the SQL numbers: Telegram caption, Excel rows, email text, and the PDF HTML (as a binary). No AI."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Excel Rows - one item per spreadsheet row; every row has the same columns, so the sheet has a clean header\nreturn $input.first().json.excel_rows.map(r => ({ json: r }));\n"
+      },
+      "id": "5e327968-38f8-4ab7-8ab5-00d6ad9178f7",
+      "name": "Excel Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1312,
+        -608
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "xlsx",
+        "binaryPropertyName": "xlsx",
+        "options": {
+          "fileName": "={{ 'report_' + $('Build Report').first().json.report_date + '.xlsx' }}",
+          "sheetName": "التقرير"
+        }
+      },
+      "id": "3d9afb4d-a9be-4b0b-9d1d-b9b5df0eb8a9",
+      "name": "Convert to XLSX",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        1552,
+        -608
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://gotenberg:3000/forms/chromium/convert/html",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "files",
+              "inputDataFieldName": "html"
+            },
+            {
+              "name": "paperWidth",
+              "value": "8.27"
+            },
+            {
+              "name": "paperHeight",
+              "value": "11.7"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "pdf"
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "id": "37b92b58-13d8-4659-a0a3-9f0817d218e9",
+      "name": "Render PDF (Gotenberg)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1328,
+        -208
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "notesInFlow": true,
+      "onError": "continueErrorOutput",
+      "notes": "Needs the Gotenberg container. On failure the report still goes out (Excel only) with a warning, instead of failing everything."
+    },
+    {
+      "parameters": {
+        "jsCode": "// PDF Failed Marker - lets the Merge always receive its 2nd input, even when Gotenberg failed\nconst e = $input.first().json || {};\nreturn [{ json: { pdf_failed: true, error: String(e.error?.message ?? e.error ?? 'unknown').slice(0, 300) } }];\n"
+      },
+      "id": "3e750ef6-08c4-427c-9f8e-443b7c8753ce",
+      "name": "PDF Failed Marker",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1552,
+        -144
+      ],
+      "notesInFlow": true,
+      "notes": "Keeps the Merge fed when Gotenberg failed."
+    },
+    {
+      "parameters": {},
+      "id": "5d1670c2-ef50-4466-8299-b1ec1147be6c",
+      "name": "Merge Files",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1792,
+        -432
+      ],
+      "notesInFlow": true,
+      "notes": "Input 1 = Excel, input 2 = PDF (or the failure marker)."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Prepare Delivery - ONE item per file (Telegram sends one document per item). Caption goes on the first file.\nconst XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';\nconst rep = $('Build Report').first().json;\nconst files = [];\nlet pdfFailed = false;\n\nfor (const it of $input.all()) {\n  const b = it.binary || {};\n  const key = Object.keys(b)[0];\n  if (!key) { if (it.json && it.json.pdf_failed) pdfFailed = true; continue; }\n  const bin = b[key];\n  const mime = String(bin.mimeType || '').toLowerCase();\n  const name = String(bin.fileName || '').toLowerCase();\n  const kind = (mime.includes('pdf') || name.endsWith('.pdf')) ? 'pdf'\n             : (mime.includes('sheet') || mime.includes('excel') || name.endsWith('.xlsx')) ? 'xlsx'\n             : (key === 'pdf' ? 'pdf' : 'xlsx');\n  files.push({ kind, bin });\n}\nif (!files.length) throw new Error('No report files were generated');\nfiles.sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'xlsx' ? -1 : 1));   // Excel first, then PDF\n\nconst note = pdfFailed ? '\\n⚠️ تعذر إنشاء ملف PDF — يصلكم ملف Excel فقط' : '';\nreturn files.map((f, i) => {\n  const file_name = `report_${rep.report_date}.${f.kind}`;\n  f.bin.fileName = file_name;\n  f.bin.mimeType = f.kind === 'pdf' ? 'application/pdf' : XLSX_MIME;\n  return { json: { kind: f.kind, file_name, caption: i === 0 ? rep.caption + note : '', pdf_failed: pdfFailed }, binary: { data: f.bin } };\n});\n"
+      },
+      "id": "cd31d174-9d51-49a9-93e7-b51890f8a35d",
+      "name": "Prepare Delivery",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2032,
+        -432
+      ],
+      "notesInFlow": true,
+      "notes": "One item per file (Telegram sends one document per item). Caption on the first file."
+    },
+    {
+      "parameters": {
+        "operation": "sendDocument",
+        "chatId": "REPLACE_WITH_OWNER_TELEGRAM_CHAT_ID",
+        "binaryData": true,
+        "additionalFields": {
+          "caption": "={{ $json.caption }}",
+          "fileName": "={{ $json.file_name }}",
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "3b312221-03db-4fbe-a574-2d43c5589d8d",
+      "name": "Telegram Send Files",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2272,
+        -432
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notesInFlow": true,
+      "webhookId": "97b91ede-723a-440b-a308-a69beaf50806",
+      "credentials": {
+        "telegramApi": {
+          "id": "s0NPpULrDVaKlydx",
+          "name": "Vyse"
+        }
+      },
+      "disabled": true,
+      "onError": "continueErrorOutput",
+      "notes": "DISABLED until the Telegram bot exists. Set credential + owner chat ID, then enable."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Attach Files - ONE item carrying both files, for the Gmail fallback\nconst files = $('Prepare Delivery').all();\nconst rep = $('Build Report').first().json;\nconst find = (k) => files.find(f => f.json.kind === k);\nconst xlsx = find('xlsx') && find('xlsx').binary.data;\nlet pdf = find('pdf') && find('pdf').binary.data;\nconst pdfFailed = files.some(f => f.json.pdf_failed);\nif (!xlsx) throw new Error('Excel file is missing - nothing to attach');\nif (!pdf) {   // Gmail's attachment list is fixed, so a failed PDF is replaced by a short explanatory note\n  pdf = await this.helpers.prepareBinaryData(Buffer.from('تعذر إنشاء ملف PDF لتقرير ' + rep.date_ar + '. ملف Excel مرفق والملخص في نص الرسالة.', 'utf8'),\n        `report_${rep.report_date}_pdf_not_generated.txt`, 'text/plain');\n}\nreturn [{ json: { report_date: rep.report_date, subject: rep.email_subject, message: rep.summary_plain, pdf_failed: pdfFailed }, binary: { xlsx, pdf } }];\n"
+      },
+      "id": "b2f020b7-fa20-4762-a5fa-916dac0e4fca",
+      "name": "Attach Files",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2512,
+        -240
+      ],
+      "notesInFlow": true,
+      "notes": "Both files on ONE item for the email fallback."
+    },
+    {
+      "parameters": {
+        "sendTo": "REPLACE_WITH_OWNER_EMAIL",
+        "subject": "={{ $json.subject }}",
+        "emailType": "text",
+        "message": "={{ $json.message }}",
+        "options": {
+          "appendAttribution": false,
+          "attachmentsUi": {
+            "attachmentsBinary": [
+              {
+                "property": "xlsx"
+              },
+              {
+                "property": "pdf"
+              }
+            ]
+          }
+        }
+      },
+      "id": "64638a83-4871-4514-921b-c6a2950932e9",
+      "name": "Gmail Fallback",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        2752,
+        -240
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "notesInFlow": true,
+      "webhookId": "17bd0c43-19ed-4868-8459-4ceac14297c9",
+      "disabled": true,
+      "onError": "continueErrorOutput",
+      "notes": "DISABLED until Gmail is connected. Sends the full report text + both files when Telegram fails."
+    },
+    {
+      "parameters": {
+        "errorMessage": "={{ 'WF5 ERROR REPORT_NOT_DELIVERED date=' + $('Build Report').first().json.report_date + ' - Telegram and Gmail both failed; the 08:15 run (or force=true) will retry' }}"
+      },
+      "id": "319059a9-4e3c-4783-8259-39a1d40d0399",
+      "name": "Raise Error - Report Not Delivered",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        2976,
+        -224
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO daily_reports (report_date, total_orders, revenue, rejected_count, data)\nVALUES ($1::date, $2::int, $3::numeric, $4::int, $5::jsonb)\nON CONFLICT (report_date) DO UPDATE\n   SET total_orders = EXCLUDED.total_orders, revenue = EXCLUDED.revenue,\n       rejected_count = EXCLUDED.rejected_count, data = EXCLUDED.data, created_at = now()\nRETURNING id, report_date::text AS report_date;",
+        "options": {
+          "queryReplacement": "={{ [$('Build Report').first().json.report_date, $('Build Report').first().json.total_orders, $('Build Report').first().json.revenue, $('Build Report').first().json.rejected_count, JSON.stringify($('Build Report').first().json.data)] }}"
+        }
+      },
+      "id": "74c28354-a9ec-4c69-a678-d5d6b000e9c3",
+      "name": "Record Report",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2768,
+        -448
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "executeOnce": true,
+      "notesInFlow": true,
+      "credentials": {
+        "postgres": {
+          "id": "QW0nNcSr9cAm610V",
+          "name": "Postgres account 3"
+        }
+      },
+      "notes": "Recorded ONLY after delivery succeeded, so a failed day is retried by the 08:15 run. Execute Once: it receives 2 items (one per file)."
+    }
+  ],
+  "pinData": {
+    "Manual Trigger (test)": [
+      {
+        "json": {
+          "report_date": "",
+          "force": true
+        }
+      }
+    ]
+  },
+  "connections": {
+    "Schedule - Daily 08:00": {
+      "main": [
+        [
+          {
+            "node": "Set Report Params",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule - Retry 08:15": {
+      "main": [
+        [
+          {
+            "node": "Set Report Params",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute Workflow Trigger": {
+      "main": [
+        [
+          {
+            "node": "Set Report Params",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Trigger (test)": {
+      "main": [
+        [
+          {
+            "node": "Set Report Params",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set Report Params": {
+      "main": [
+        [
+          {
+            "node": "Date OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Date OK?": {
+      "main": [
+        [
+          {
+            "node": "Check Already Sent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Refuse Date",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Already Sent": {
+      "main": [
+        [
+          {
+            "node": "Not Sent Yet?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Not Sent Yet?": {
+      "main": [
+        [
+          {
+            "node": "Compute Report Data",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Skipped - Already Sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compute Report Data": {
+      "main": [
+        [
+          {
+            "node": "Build Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Report": {
+      "main": [
+        [
+          {
+            "node": "Excel Rows",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Render PDF (Gotenberg)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Excel Rows": {
+      "main": [
+        [
+          {
+            "node": "Convert to XLSX",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Convert to XLSX": {
+      "main": [
+        [
+          {
+            "node": "Merge Files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Render PDF (Gotenberg)": {
+      "main": [
+        [
+          {
+            "node": "Merge Files",
+            "type": "main",
+            "index": 1
+          }
+        ],
+        [
+          {
+            "node": "PDF Failed Marker",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PDF Failed Marker": {
+      "main": [
+        [
+          {
+            "node": "Merge Files",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge Files": {
+      "main": [
+        [
+          {
+            "node": "Prepare Delivery",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Delivery": {
+      "main": [
+        [
+          {
+            "node": "Telegram Send Files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Telegram Send Files": {
+      "main": [
+        [
+          {
+            "node": "Record Report",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Attach Files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach Files": {
+      "main": [
+        [
+          {
+            "node": "Gmail Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail Fallback": {
+      "main": [
+        [
+          {
+            "node": "Record Report",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Raise Error - Report Not Delivered",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "6db446d0-dc61-439f-85e0-0cd4b46d2c72",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "dbd2aab8bc63b2ccf4ce4bfec471f076db2943fc59fc019295a95cbb85226bd5"
+  },
+  "nodeGroups": [],
+  "id": "mG0MI792r81u3bV5",
+  "tags": []
+}
