@@ -1,0 +1,624 @@
+{
+  "name": "WF6 - Error Handling & Monitoring",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "0302c13e-2514-4916-9f8a-d0fc210962c5",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        -544,
+        -288
+      ],
+      "notesInFlow": true,
+      "notes": "Fires when ANY workflow that names WF6 as its 'Error workflow' fails. Do NOT set WF6 as its own error workflow."
+    },
+    {
+      "parameters": {},
+      "id": "c36fbd20-deca-4230-9a37-6fa7a624e409",
+      "name": "Manual Trigger (test)",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -544,
+        -80
+      ],
+      "notesInFlow": true,
+      "notes": "Test without breaking anything: edit the pinned JSON (workflow name, node, message) and click Execute workflow."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse Error - normalizes what n8n's Error Trigger delivers (or a manual test payload)\nconst e = $input.first().json || {};\nconst ex = e.execution || {};\nconst tr = e.trigger || {};                       // an error inside a trigger node has \"trigger\" instead of \"execution\"\nconst err = ex.error || tr.error || e.error || {};\nconst wf = e.workflow || {};\n\nconst message = String(err.message ?? ex.message ?? e.message ?? 'خطأ غير معروف').trim();\nreturn [{ json: {\n  source: e.execution ? 'execution' : (e.trigger ? 'trigger' : 'unknown'),\n  workflow_name: String(wf.name ?? 'workflow غير معروف'),\n  workflow_id: wf.id ?? '',\n  execution_id: ex.id ? String(ex.id) : '',\n  execution_url: typeof ex.url === 'string' ? ex.url : '',\n  node_name: String(ex.lastNodeExecuted ?? tr.node ?? ''),\n  message,\n  mode: String(ex.mode ?? tr.mode ?? '')\n}}];\n"
+      },
+      "id": "00c9aea1-7438-4b42-984b-a343980f1a8d",
+      "name": "Parse Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -288,
+        -192
+      ],
+      "notesInFlow": true,
+      "notes": "Workflow, execution, node, message, link. Also handles errors raised inside a trigger node."
+    },
+    {
+      "parameters": {
+        "resource": "execution",
+        "operation": "get",
+        "executionId": "={{ $json.execution_id }}",
+        "options": {},
+        "requestOptions": {}
+      },
+      "id": "7f143ffe-cbd9-4636-a96d-ad7c3de3e789",
+      "name": "Get Execution Data (n8n API)",
+      "type": "n8n-nodes-base.n8n",
+      "typeVersion": 1,
+      "position": [
+        -48,
+        -192
+      ],
+      "notesInFlow": true,
+      "credentials": {
+        "n8nApi": {
+          "id": "KIs34Vn8EfZ7OgRN",
+          "name": "n8n account"
+        }
+      },
+      "disabled": true,
+      "onError": "continueRegularOutput",
+      "notes": "OPTIONAL, DISABLED. Reads the failed execution's data to find the order/PO when the error text has none. Needs an n8n API key; untested - if it fails WF6 just shows 'غير متوفر'."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Classify Error - order/PO reference, severity, and the grouping key (no AI)\nconst base = $('Parse Error').first().json;\nconst enr = $input.first().json || {};            // when the optional \"Get Execution Data\" node is off, this equals base\nconst msg = base.message;\n\n// ---- 1. reference straight from the message (our workflows put key= / po= / order_id= ... in their errors) ----\nconst refs = [];\nconst grab = (re, label) => { const m = re.exec(msg); if (m) { const v = m[1].replace(/[.:]+$/, ''); if (v) refs.push(`${label}=${v}`); } };\ngrab(/\\bkey=([^\\s,;)\\]]+)/i, 'key');\ngrab(/\\border_id=(\\d+)/i, 'order_id');\ngrab(/\\bpo=(PO-\\d+|\\d+)/i, 'po');\ngrab(/\\bnotification_id=(\\d+)/i, 'notification_id');\ngrab(/\\bdate=(\\d{4}-\\d{2}-\\d{2})/i, 'date');\nlet order_ref_source = refs.length ? 'message' : '';\n\n// ---- 2. otherwise, look inside the failed execution's data (optional n8n API step) ----\nconst runData = enr && enr.data && enr.data.resultData && enr.data.resultData.runData;\nif (!refs.length && runData && typeof runData === 'object') {\n  const found = {};\n  const posInt = (v) => (v !== null && v !== '' && Number.isInteger(Number(v)) && Number(v) > 0) ? String(Number(v)) : null;\n  for (const runs of Object.values(runData)) {\n    for (const run of (Array.isArray(runs) ? runs : [])) {\n      for (const out of ((run && run.data && run.data.main) || [])) {\n        for (const it of (out || [])) {\n          const j = (it && it.json) || {};\n          const r = (j.result && typeof j.result === 'object') ? j.result : {};\n          if (!found.key && typeof j.idempotency_key === 'string' && j.idempotency_key) found.key = j.idempotency_key;\n          if (!found.order_id) found.order_id = posInt(j.order_id) || posInt(r.order_id);\n          if (!found.po && (typeof j.po_number === 'string' && /^PO-\\d+$/.test(j.po_number))) found.po = j.po_number;\n          if (!found.po) found.po = posInt(j.po_id);\n        }\n      }\n    }\n  }\n  if (found.key) refs.push('key=' + found.key);\n  if (found.order_id) refs.push('order_id=' + found.order_id);\n  if (found.po) refs.push('po=' + found.po);\n  if (refs.length) order_ref_source = 'execution';\n}\nconst order_ref = refs.join(' | ').slice(0, 300);\n\n// ---- severity: CRITICAL = stock / supplier email / \"do not resend\" situations ----\nconst wfName = base.workflow_name, node = base.node_name;\nlet severity = 'ERROR';\nif (/\\bCRITICAL\\b/i.test(msg)) severity = 'CRITICAL';\nelse if (/INVALID_DATE|FUTURE_DATE_REFUSED/.test(msg)) severity = 'WARNING';\nelse if (/order processing|po approval/i.test(wfName) || /process order|decide po|mark sent|send email to supplier|stock/i.test(node)) severity = 'CRITICAL';\n\n// ---- grouping key: same workflow + node + same KIND of message (ids and numbers removed) ----\nconst norm = String(msg)\n  .replace(/\\b(key|po|order_id|notification_id|date|count|event)=\\S+/gi, '$1=#')\n  .replace(/\\d+/g, '#').replace(/\\s+/g, ' ').trim().slice(0, 200);\nconst dedup_basis = [wfName, node, norm].join('|');\n\nreturn [{ json: { ...base, order_ref, order_ref_source, severity, dedup_basis } }];\n"
+      },
+      "id": "766087c0-c418-4db6-9200-9b96464b31fa",
+      "name": "Classify Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        192,
+        -192
+      ],
+      "notesInFlow": true,
+      "notes": "Order/PO reference (from the message, else from execution data), severity, and the grouping key. No AI."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO workflow_errors (workflow_name, execution_id, node_name, message, order_id, severity, dedup_key, window_start)\nVALUES ($1::text, NULLIF($2::text, ''), NULLIF($3::text, ''), $4::text, NULLIF($5::text, ''), $6::text, md5($7::text),\n        to_timestamp(floor(extract(epoch FROM now()) / 600) * 600))\nON CONFLICT (dedup_key, window_start) DO UPDATE\n   SET occurrences  = workflow_errors.occurrences + 1,\n       last_seen_at = now(),\n       execution_id = COALESCE(EXCLUDED.execution_id, workflow_errors.execution_id),\n       order_id     = CASE WHEN EXCLUDED.order_id IS NULL THEN workflow_errors.order_id\n                           WHEN workflow_errors.order_id IS NULL THEN EXCLUDED.order_id\n                           WHEN position(EXCLUDED.order_id IN workflow_errors.order_id) > 0 THEN workflow_errors.order_id\n                           ELSE left(workflow_errors.order_id || ', ' || EXCLUDED.order_id, 500) END\nRETURNING id, occurrences, (xmax = 0) AS is_new, order_id,\n          (SELECT p.occurrences FROM workflow_errors p\n            WHERE p.dedup_key = workflow_errors.dedup_key\n              AND p.window_start = workflow_errors.window_start - interval '10 minutes') AS previous_occurrences;",
+        "options": {
+          "queryReplacement": "={{ [$json.workflow_name, $json.execution_id, $json.node_name, String($json.message).slice(0, 2000), $json.order_ref, $json.severity, $json.dedup_basis] }}"
+        }
+      },
+      "id": "7d11741b-1ed1-428b-a638-d38990bf9766",
+      "name": "Log Error",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        432,
+        -192
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notesInFlow": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "QW0nNcSr9cAm610V",
+          "name": "Postgres account 3"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "notes": "ONE atomic upsert per (error kind, 10-minute window): first occurrence inserts (is_new = true), repeats only count. Race-proof. If the database itself is down, this node continues and the alert is still sent. Needs window_start + unique index (see wf6_schema_patch.sql)."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "760a926b-dc15-49d8-88a8-904b2e9ae430",
+              "leftValue": "={{ $json.is_new !== false }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "6d7e27a3-ec8e-4e58-bb8c-1adce41284ad",
+      "name": "New Error?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        672,
+        -192
+      ],
+      "notesInFlow": true,
+      "notes": "false only when the database confirmed this is a repeat inside the 10-minute window; if logging failed it counts as new."
+    },
+    {
+      "parameters": {},
+      "id": "2c8809c5-e441-4305-9d44-0c8a1de7c12b",
+      "name": "Stop - Counted Only",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        912,
+        -32
+      ],
+      "notesInFlow": true,
+      "notes": "Repeat inside the 10-minute window: logged and counted, no new message."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build Alert - normal error alert, or a digest of alerts that were never delivered (retry)\nconst src = $input.first().json || {};\nconst esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\"/g, '&quot;');\nconst cut = (s, n) => (String(s).length > n ? String(s).slice(0, n - 1) + '…' : String(s));\nconst fmt = (t) => new Date(t).toLocaleString('en-GB', { timeZone: 'Africa/Cairo', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });\n\nif (src.retry === true) {\n  const LIMIT = 3600;                         // Telegram allows 4096 characters; stay well under it\n  const rows = Array.isArray(src.rows) ? src.rows : [];\n  const shownAr = [], shownEn = [], shownIds = [];\n  let size = 90;\n  for (const r of rows) {\n    const msg = cut(String(r.message).replace(/\\s+/g, ' '), 100);\n    const ar = `• [${r.severity}] ${esc(cut(r.workflow, 60))} / ${esc(cut(r.node, 60))} — ${esc(msg)} (${fmt(r.first_seen_at)})`;\n    const en = `- [${r.severity}] ${cut(r.workflow, 60)} / ${cut(r.node, 60)} - ${msg} (${fmt(r.first_seen_at)})`;\n    if (size + ar.length + 1 > LIMIT) break;      // the rest stays unmarked and is sent by the next 15-minute run\n    shownAr.push(ar); shownEn.push(en); shownIds.push(r.error_id); size += ar.length + 1;\n  }\n  const more = rows.length - shownIds.length;\n  return [{ json: { severity: 'ERROR', error_ids: shownIds,\n    text_html: `⏰ <b>تنبيهات أخطاء لم تصل سابقًا (${rows.length})</b>\\n\\n` + shownAr.join('\\n') + (more > 0 ? `\\n… و${more} أخرى في الدورة القادمة` : ''),\n    text_plain: `Error alerts that were not delivered earlier (${rows.length})\\n\\n` + shownEn.join('\\n') + (more > 0 ? `\\n... and ${more} more in the next cycle` : ''),\n    email_subject: `[RETRY] ${rows.length} undelivered error alert(s)` } }];\n}\n\nconst c = $('Classify Error').first().json;\nconst l = $('Log Error').first().json || {};       // {error: ...} when the database was down\nconst EMOJI = { CRITICAL: '🚨', ERROR: '❗', WARNING: '⚠️' };\nconst ref = l.order_id || c.order_ref || 'غير متوفر';   // the log row merges refs of repeated errors\nconst msg = cut(c.message.replace(/\\s+/g, ' '), 300);\nc.workflow_name = cut(c.workflow_name, 100); c.node_name = cut(c.node_name || '', 100);\nconst when = fmt(new Date());\nconst url = /^https?:\\/\\//i.test(c.execution_url) ? c.execution_url : '';\nconst repeats = Math.max(0, (Number(l.previous_occurrences) || 0) - 1);   // previous window count includes the first one\n\nconst build = (html) => {\n  const b = (s) => html ? `<b>${s}</b>` : s;\n  const f = html ? esc : (x) => String(x);\n  const L = [];\n  L.push(`${EMOJI[c.severity] || '❗'} ${b(c.severity)} — فشل في سير العمل`);\n  L.push(`⚙️ ${b('Workflow:')} ${f(c.workflow_name)}`);\n  if (c.node_name) L.push(`📍 ${b('العقدة:')} ${f(c.node_name)}`);\n  L.push(`🧾 ${b('الطلب/المرجع:')} ${f(ref)}`);\n  L.push(`❗ ${b('الخطأ:')} ${f(msg)}`);\n  L.push(`🕐 ${b('الوقت:')} ${when} (القاهرة)`);\n  if (c.execution_id) L.push(`🔗 ` + (html && url ? `<a href=\"${esc(url)}\">فتح التنفيذ #${esc(c.execution_id)}</a>` : `التنفيذ #${f(c.execution_id)}` + (url ? ` — ${url}` : '')));\n  if (repeats > 0) L.push(`🔁 تكرر هذا الخطأ ${repeats} مرة إضافية في الفترة السابقة (10 دقائق)`);\n  if (l.error) L.push(`⚠️ ${b('تنبيه:')} تعذّر تسجيل الخطأ في قاعدة البيانات (قد تكون القاعدة متوقفة)`);\n  L.push('', 'ℹ️ أي تكرار لنفس الخطأ خلال 10 دقائق يُسجَّل ولا يُرسَل مرة أخرى.');\n  return L.join('\\n');\n};\nreturn [{ json: {\n  severity: c.severity, error_ids: l.id != null ? [l.id] : [],\n  text_html: build(true), text_plain: build(false),\n  email_subject: `[${c.severity}] ${cut(c.workflow_name, 60)} — ${cut(c.node_name || 'خطأ', 40)}`\n}}];\n"
+      },
+      "id": "fe83a786-f6fd-4194-a47c-96ca2afb1838",
+      "name": "Build Alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        912,
+        -192
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "REPLACE_WITH_OWNER_TELEGRAM_CHAT_ID",
+        "text": "={{ $json.text_html }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "ed3f15a9-f515-4843-829e-c4469de8b787",
+      "name": "Telegram Alert Owner",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1152,
+        -192
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notesInFlow": true,
+      "webhookId": "d94c8156-fa85-4047-8b92-a09d91dc15fa",
+      "credentials": {
+        "telegramApi": {
+          "id": "s0NPpULrDVaKlydx",
+          "name": "Vyse"
+        }
+      },
+      "disabled": true,
+      "onError": "continueErrorOutput",
+      "notes": "DISABLED until the Telegram bot exists. Set credential + owner chat ID, then enable."
+    },
+    {
+      "parameters": {
+        "sendTo": "REPLACE_WITH_OWNER_EMAIL",
+        "subject": "={{ $('Build Alert').first().json.email_subject }}",
+        "emailType": "text",
+        "message": "={{ $('Build Alert').first().json.text_plain }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "37c9cf43-e7d5-453b-9a5e-ac8a94378b29",
+      "name": "Gmail Alert Owner",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1392,
+        16
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "notesInFlow": true,
+      "webhookId": "d3b4b08b-16a9-4960-a6ea-1a1698c633fe",
+      "disabled": true,
+      "onError": "continueErrorOutput",
+      "notes": "DISABLED until Gmail is connected. Used only when Telegram fails."
+    },
+    {
+      "parameters": {
+        "errorMessage": "={{ 'WF6 ALERT_DELIVERY_FAILED ids=' + (($('Build Alert').first().json.error_ids || []).join(',') || 'none') + ' - Telegram and Gmail both failed (rows stay in workflow_errors and are retried by the 15-min check)' }}"
+      },
+      "id": "b1ebba8c-26fa-4692-864a-ae420c43b6ad",
+      "name": "Raise Error - Alert Not Delivered",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1632,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE workflow_errors SET notified_at = now()\n WHERE id = ANY(string_to_array($1::text, ',')::bigint[]) AND notified_at IS NULL\nRETURNING id;",
+        "options": {
+          "queryReplacement": "={{ [($('Build Alert').first().json.error_ids || []).join(',')] }}"
+        }
+      },
+      "id": "d5a8f7d9-15d1-429b-8f97-45f25589401f",
+      "name": "Mark Notified",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1632,
+        -192
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "alwaysOutputData": true,
+      "notesInFlow": true,
+      "credentials": {
+        "postgres": {
+          "id": "QW0nNcSr9cAm610V",
+          "name": "Postgres account 3"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "notes": "Marks the alert (or the whole retry digest) as delivered. Empty list or already-marked rows are ignored. Never blocks the flow."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "b1b3ba74-285a-4508-a41e-96720a25db22",
+              "leftValue": "={{ $('Build Alert').first().json.severity === 'CRITICAL' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "ec5e7217-b444-4777-9ba8-7b50dd787321",
+      "name": "Critical?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1872,
+        -192
+      ],
+      "notesInFlow": true,
+      "notes": "Runs in parallel with the owner alert, so a CRITICAL error reaches on-call even if both owner channels fail."
+    },
+    {
+      "parameters": {
+        "chatId": "REPLACE_WITH_ONCALL_TELEGRAM_CHAT_ID",
+        "text": "={{ '📟 تنبيه للمناوب\\n\\n' + $('Build Alert').first().json.text_html }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "ef00d06e-59d0-43ff-9af0-100429add7d5",
+      "name": "Telegram Alert On-Call",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2112,
+        -240
+      ],
+      "notesInFlow": true,
+      "webhookId": "8dbabacc-53b2-4108-9aa5-ac21a196aaa6",
+      "credentials": {
+        "telegramApi": {
+          "id": "s0NPpULrDVaKlydx",
+          "name": "Vyse"
+        }
+      },
+      "disabled": true,
+      "onError": "continueRegularOutput",
+      "notes": "DISABLED until the Telegram bot exists. CRITICAL errors also go to the on-call member."
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      },
+      "id": "c3dd9c94-3446-4dc0-bf6e-8e8fcf54defa",
+      "name": "Schedule - Retry Unsent 15 min",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -544,
+        128
+      ],
+      "notesInFlow": true,
+      "notes": "Every 15 min: re-send alerts that no channel delivered."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id AS error_id, workflow_name AS workflow, COALESCE(node_name, 'n/a') AS node,\n       COALESCE(message, '') AS message, severity, first_seen_at\n  FROM workflow_errors\n WHERE notified_at IS NULL\n   AND first_seen_at < now() - interval '3 minutes'\n   AND first_seen_at > now() - interval '6 hours'\n ORDER BY first_seen_at\n LIMIT 10;",
+        "options": {}
+      },
+      "id": "760118fa-d2ed-4427-9252-9c791cb71a8a",
+      "name": "Find Unsent Alerts",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        -304,
+        128
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notesInFlow": true,
+      "credentials": {
+        "postgres": {
+          "id": "QW0nNcSr9cAm610V",
+          "name": "Postgres account 3"
+        }
+      },
+      "notes": "Alerts 3 min - 6 h old that were never marked notified. Zero rows => the run ends."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Pack Retry - one digest item for all undelivered alerts\nreturn [{ json: { retry: true, rows: $input.all().map(i => i.json) } }];"
+      },
+      "id": "f1f88201-9707-4bd6-9876-814f4088ba2f",
+      "name": "Pack Retry",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -64,
+        128
+      ]
+    }
+  ],
+  "pinData": {
+    "Manual Trigger (test)": [
+      {
+        "json": {
+          "execution": {
+            "id": "231",
+            "url": "http://localhost:5678/workflow/REPLACE_WITH_WORKFLOW_ID/executions/231",
+            "lastNodeExecuted": "Raise Error - DB Unavailable",
+            "mode": "trigger",
+            "error": {
+              "message": "WF1 CRITICAL DB_UNAVAILABLE key=webhook:T-1"
+            }
+          },
+          "workflow": {
+            "id": "wf1",
+            "name": "WF1 - Order Processing"
+          }
+        }
+      }
+    ]
+  },
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Parse Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Trigger (test)": {
+      "main": [
+        [
+          {
+            "node": "Parse Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Error": {
+      "main": [
+        [
+          {
+            "node": "Get Execution Data (n8n API)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Execution Data (n8n API)": {
+      "main": [
+        [
+          {
+            "node": "Classify Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify Error": {
+      "main": [
+        [
+          {
+            "node": "Log Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Error": {
+      "main": [
+        [
+          {
+            "node": "New Error?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New Error?": {
+      "main": [
+        [
+          {
+            "node": "Build Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Stop - Counted Only",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Alert": {
+      "main": [
+        [
+          {
+            "node": "Telegram Alert Owner",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Critical?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Telegram Alert Owner": {
+      "main": [
+        [
+          {
+            "node": "Mark Notified",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Gmail Alert Owner",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail Alert Owner": {
+      "main": [
+        [
+          {
+            "node": "Mark Notified",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Raise Error - Alert Not Delivered",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Critical?": {
+      "main": [
+        [
+          {
+            "node": "Telegram Alert On-Call",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule - Retry Unsent 15 min": {
+      "main": [
+        [
+          {
+            "node": "Find Unsent Alerts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Unsent Alerts": {
+      "main": [
+        [
+          {
+            "node": "Pack Retry",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pack Retry": {
+      "main": [
+        [
+          {
+            "node": "Build Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "baf72cf5-db25-4b98-9398-d71577615d07",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "dbd2aab8bc63b2ccf4ce4bfec471f076db2943fc59fc019295a95cbb85226bd5"
+  },
+  "nodeGroups": [],
+  "id": "cMeuQqQ3Vh3RW46v",
+  "tags": []
+}
