@@ -1,0 +1,357 @@
+{
+  "name": "WF2 - Inventory Management",
+  "nodes": [
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "id": "a3ea1baf-ea98-4c07-baad-4f4d154ea67e",
+      "name": "Execute Workflow Trigger",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -112,
+        -64
+      ],
+      "notesInFlow": true,
+      "notes": "Called by WF1 after an order. Input is ignored: WF2 always reads the DB."
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 30
+            }
+          ]
+        }
+      },
+      "id": "fc7d510a-a3ad-4b45-a653-8a68e47f7ce4",
+      "name": "Schedule - Every 30 min",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -112,
+        144
+      ],
+      "notesInFlow": true,
+      "notes": "Safety net in case a call from WF1 was missed."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH resolved AS (\n  UPDATE inventory_alerts a\n     SET status = 'RESOLVED', resolved_at = now()\n    FROM products p\n   WHERE a.product_id = p.id\n     AND a.status = 'OPEN'\n     AND (NOT p.is_active OR p.stock_qty > p.reorder_level)\n  RETURNING a.id, a.product_id\n), closed AS (\n  UPDATE po_items i\n     SET is_active = false\n    FROM purchase_orders po\n   WHERE i.po_id = po.id AND po.status = 'SENT' AND i.is_active\n     AND i.product_id IN (SELECT product_id FROM resolved)\n  RETURNING i.id\n), ins AS (\n  INSERT INTO inventory_alerts (product_id, stock_qty, reorder_level)\n  SELECT product_id, stock_qty, reorder_level\n    FROM v_low_stock\n   WHERE NOT has_open_alert\n  ON CONFLICT DO NOTHING\n  RETURNING id\n)\nSELECT (SELECT count(*) FROM ins)      AS created,\n       (SELECT count(*) FROM resolved) AS resolved,\n       (SELECT count(*) FROM closed)   AS po_items_released;",
+        "options": {}
+      },
+      "id": "0755c6bd-5309-40e8-9f36-9013a1ac9053",
+      "name": "Sync Alerts",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        144,
+        48
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "alwaysOutputData": true,
+      "notesInFlow": true,
+      "credentials": {
+        "postgres": {
+          "id": "QW0nNcSr9cAm610V",
+          "name": "Postgres account 3"
+        }
+      },
+      "notes": "One atomic statement: resolve alerts for restocked products, release their SENT purchase-order lock, and create alerts for newly-low products. The partial unique index makes concurrent runs safe."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH c AS (\n  UPDATE inventory_alerts\n     SET notified_at = now()\n   WHERE status = 'OPEN' AND notified_at IS NULL\n  RETURNING id, product_id, stock_qty, reorder_level\n)\nSELECT c.id AS alert_id, p.sku, p.name, c.stock_qty, c.reorder_level,\n       p.reorder_qty, p.supplier_id, s.name AS supplier_name\n  FROM c\n  JOIN products p ON p.id = c.product_id\n  LEFT JOIN suppliers s ON s.id = p.supplier_id\n ORDER BY p.name;",
+        "options": {}
+      },
+      "id": "d810bcee-922b-4c17-8d8d-870bcb1473b9",
+      "name": "Claim Pending Alerts",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        384,
+        48
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notesInFlow": true,
+      "credentials": {
+        "postgres": {
+          "id": "QW0nNcSr9cAm610V",
+          "name": "Postgres account 3"
+        }
+      },
+      "notes": "Atomically claims alerts not yet notified (notified_at). Zero rows => the run stops here, nothing is sent."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build Alert Message - one grouped message for ALL pending alerts (no AI)\nconst rows = $input.all().map(i => i.json);\nconst MAX_LINES = 30;\nconst esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n\nconst line = (r, escape) => {\n  const f = escape ? esc : (x) => String(x ?? '');\n  const supplier = r.supplier_name ? f(r.supplier_name) : 'بدون مورد';\n  return `• ${f(r.name)} (${f(r.sku)}) — المتاح: ${r.stock_qty} | حد الطلب: ${r.reorder_level} | المورد: ${supplier}`;\n};\nconst build = (escape) => {\n  const shown = rows.slice(0, MAX_LINES).map(r => line(r, escape));\n  if (rows.length > MAX_LINES) shown.push(`... و ${rows.length - MAX_LINES} منتج آخر`);\n  return `⚠️ تنبيه: مخزون منخفض\\nعدد المنتجات: ${rows.length}\\n\\n${shown.join('\\n')}`;\n};\n\nreturn [{ json: {\n  count: rows.length,\n  alert_ids: rows.map(r => r.alert_id),\n  message: build(true),          // HTML-safe, for Telegram\n  message_plain: build(false),   // for the Gmail fallback\n  email_subject: `تنبيه مخزون منخفض (${rows.length} منتج)`\n}}];\n"
+      },
+      "id": "526e389b-9dee-4c0d-925e-6fef03204a58",
+      "name": "Build Alert Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        624,
+        48
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "REPLACE_WITH_OWNER_TELEGRAM_CHAT_ID",
+        "text": "={{ $('Build Alert Message').first().json.message }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "4e715502-1aa7-430d-bd46-f6f837a3bf3e",
+      "name": "Send Telegram Alert",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        864,
+        48
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notesInFlow": true,
+      "webhookId": "b76139d5-980b-4cde-abb9-b7f5899536d6",
+      "credentials": {
+        "telegramApi": {
+          "id": "s0NPpULrDVaKlydx",
+          "name": "Vyse"
+        }
+      },
+      "disabled": true,
+      "onError": "continueErrorOutput",
+      "notes": "DISABLED until the Telegram bot exists. Set credential + owner chat ID, then enable."
+    },
+    {
+      "parameters": {
+        "sendTo": "REPLACE_WITH_OWNER_EMAIL",
+        "subject": "={{ $('Build Alert Message').first().json.email_subject }}",
+        "emailType": "text",
+        "message": "={{ $('Build Alert Message').first().json.message_plain }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "92164b0a-51e3-4502-aa74-c69b44626a58",
+      "name": "Send Gmail Fallback",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1104,
+        240
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notesInFlow": true,
+      "webhookId": "e6259c1e-38e2-4701-9025-1ce3b2240c5f",
+      "disabled": true,
+      "onError": "continueErrorOutput",
+      "notes": "DISABLED until Gmail is set up. Fallback when Telegram fails 3 times."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE inventory_alerts\n   SET notified_at = NULL\n WHERE id = ANY($1::bigint[])\nRETURNING id;",
+        "options": {
+          "queryReplacement": "={{ ['{' + $('Build Alert Message').first().json.alert_ids.join(',') + '}'] }}"
+        }
+      },
+      "id": "704fa5b7-2d00-45a8-88bd-6053896a2318",
+      "name": "Release Claim",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1344,
+        400
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notesInFlow": true,
+      "credentials": {
+        "postgres": {
+          "id": "QW0nNcSr9cAm610V",
+          "name": "Postgres account 3"
+        }
+      },
+      "notes": "Both channels failed: un-claim so the next cycle retries these alerts."
+    },
+    {
+      "parameters": {
+        "errorMessage": "={{ 'WF2 ALERT_NOT_DELIVERED count=' + $('Build Alert Message').first().json.count + ' - Telegram and Gmail failed; alerts will be retried next cycle' }}"
+      },
+      "id": "0e7b0a74-fcb9-4310-957e-9884c77fdbcc",
+      "name": "Raise Error - Alert Not Delivered",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1584,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "55xfkNgedLJN8VIC",
+          "mode": "id",
+          "cachedResultUrl": "/workflow/55xfkNgedLJN8VIC"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "id": "de84ab82-0d59-46f9-9567-7239054161d9",
+      "name": "Execute WF3 - Purchase Orders",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1408,
+        32
+      ],
+      "notesInFlow": true,
+      "onError": "continueRegularOutput",
+      "notes": "WF3 now exists: pick it from the dropdown, then ENABLE this node. WF3 reads the low-stock products itself."
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Execute Workflow Trigger": {
+      "main": [
+        [
+          {
+            "node": "Sync Alerts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule - Every 30 min": {
+      "main": [
+        [
+          {
+            "node": "Sync Alerts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sync Alerts": {
+      "main": [
+        [
+          {
+            "node": "Claim Pending Alerts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Pending Alerts": {
+      "main": [
+        [
+          {
+            "node": "Build Alert Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Alert Message": {
+      "main": [
+        [
+          {
+            "node": "Send Telegram Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Telegram Alert": {
+      "main": [
+        [
+          {
+            "node": "Execute WF3 - Purchase Orders",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Gmail Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Gmail Fallback": {
+      "main": [
+        [
+          {
+            "node": "Execute WF3 - Purchase Orders",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Release Claim",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Release Claim": {
+      "main": [
+        [
+          {
+            "node": "Raise Error - Alert Not Delivered",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "ec94052b-8217-42dc-9315-05be2d1caafd",
+  "meta": {
+    "instanceId": "dbd2aab8bc63b2ccf4ce4bfec471f076db2943fc59fc019295a95cbb85226bd5"
+  },
+  "nodeGroups": [],
+  "id": "wP3JhzuLdmhtdFbP",
+  "tags": []
+}
