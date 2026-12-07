@@ -1,0 +1,886 @@
+{
+  "name": "WF3b - PO Approval Decision",
+  "nodes": [
+    {
+      "parameters": {
+        "updates": [
+          "callback_query"
+        ],
+        "additionalFields": {}
+      },
+      "id": "a92fb1dd-db78-4576-bcf9-fe1c3436e1e3",
+      "name": "Telegram Trigger - Decision",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        160
+      ],
+      "webhookId": "6f649bb1-e538-4b33-92fb-8b7dada01d61",
+      "notesInFlow": true,
+      "credentials": {
+        "telegramApi": {
+          "id": "s0NPpULrDVaKlydx",
+          "name": "Vyse"
+        }
+      },
+      "notes": "Fires when a manager presses Approve / Reject. Needs a public HTTPS URL (ngrok) and the workflow ACTIVE."
+    },
+    {
+      "parameters": {},
+      "id": "955bc635-6380-488b-891c-970be98038dc",
+      "name": "Manual Test Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        368
+      ],
+      "notesInFlow": true,
+      "notes": "Test without Telegram: edit the pinned JSON (po id + manager id 111) and click Execute workflow."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse Callback - reads the button press (Telegram callback_query)\nconst upd = $input.first().json;\nconst cq = upd.callback_query;\nif (!cq) return [{ json: { valid: false, reason: 'not_a_callback' } }];\nconst m = /^po:(APPROVE|REJECT|RETRY):(\\d{1,12})$/.exec(String(cq.data || ''));\nif (!m) return [{ json: { valid: false, reason: 'unknown_callback_data' } }];\nconst from = cq.from || {};\nconst name = [from.first_name, from.last_name].filter(Boolean).join(' ') || from.username || String(from.id);\nreturn [{ json: {\n  valid: true,\n  action: m[1],\n  po_id: Number(m[2]),\n  manager_id: from.id,\n  manager_name: name,\n  manager_name_html: name.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'),\n  callback_id: cq.id,\n  chat_id: cq.message && cq.message.chat ? cq.message.chat.id : null,\n  message_id: cq.message ? cq.message.message_id : null\n}}];\n"
+      },
+      "id": "00b21f47-1e5b-4f84-8c05-d5ebf2568a7f",
+      "name": "Parse Callback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        256,
+        256
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "b69f948b-4644-41de-b47c-705408c8a197",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "862460ab-39be-4fc1-b076-d5ff327f46ad",
+      "name": "Is PO Callback?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        496,
+        256
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT telegram_id, name FROM managers\n WHERE telegram_id = $1::bigint AND is_active;",
+        "options": {
+          "queryReplacement": "={{ [$('Parse Callback').first().json.manager_id] }}"
+        }
+      },
+      "id": "cf16cc10-5358-42c4-823f-17fef49d138a",
+      "name": "Check Manager",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        736,
+        256
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "alwaysOutputData": true,
+      "notesInFlow": true,
+      "credentials": {
+        "postgres": {
+          "id": "QW0nNcSr9cAm610V",
+          "name": "Postgres account 3"
+        }
+      },
+      "notes": "Allowlist: only active rows in `managers` can decide."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "35a10d51-e1bf-492a-9681-6449f60699e6",
+              "leftValue": "={{ !!$json.telegram_id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "07abfee1-973e-4078-ae96-64477f2961eb",
+      "name": "Manager Allowed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        976,
+        256
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH a AS (\n  INSERT INTO approvals (po_id, manager_telegram_id, decision, reason)\n  SELECT id, $2::bigint, 'DENIED_NOT_ALLOWED', 'action ' || $3::text\n    FROM purchase_orders WHERE id = $1::bigint\n  RETURNING id\n)\nINSERT INTO audit_log (entity_type, entity_id, action, actor, details)\nVALUES ('purchase_order', $1::bigint, 'PO_DENIED_NOT_ALLOWED', $2::text, jsonb_build_object('action', $3::text))\nRETURNING id;",
+        "options": {
+          "queryReplacement": "={{ [$('Parse Callback').first().json.po_id, $('Parse Callback').first().json.manager_id, $('Parse Callback').first().json.action] }}"
+        }
+      },
+      "id": "2fcf7fe4-80a8-4581-8162-ae0b068c5606",
+      "name": "Log Denied",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1216,
+        464
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "QW0nNcSr9cAm610V",
+          "name": "Postgres account 3"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "callback",
+        "queryId": "={{ $('Parse Callback').first().json.callback_id }}",
+        "additionalFields": {
+          "show_alert": true,
+          "text": "⛔ غير مصرح لك باتخاذ هذا القرار"
+        }
+      },
+      "id": "04a8df98-2b6e-480b-ada1-cde8d8f7fe83",
+      "name": "Answer Callback - Denied",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1456,
+        464
+      ],
+      "webhookId": "d5d1777a-eb81-4c43-92e0-9325a17ccc29",
+      "credentials": {
+        "telegramApi": {
+          "id": "s0NPpULrDVaKlydx",
+          "name": "Vyse"
+        }
+      },
+      "disabled": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH target AS (\n  SELECT id, status FROM purchase_orders WHERE id = $1::bigint FOR UPDATE\n), upd AS (\n  UPDATE purchase_orders po\n     SET status = CASE $2::text WHEN 'REJECT' THEN 'REJECTED' ELSE 'APPROVED' END,\n         rejection_reason = CASE WHEN $2::text = 'REJECT' THEN 'Rejected by ' || $4::text ELSE po.rejection_reason END\n    FROM target t\n   WHERE po.id = t.id\n     AND ( ($2::text IN ('APPROVE', 'REJECT') AND t.status = 'PENDING_APPROVAL')\n        OR ($2::text = 'RETRY' AND t.status = 'FAILED') )\n  RETURNING po.id, po.status\n), appr AS (\n  INSERT INTO approvals (po_id, manager_telegram_id, decision, reason)\n  SELECT id, $3::bigint, status, CASE WHEN $2::text = 'RETRY' THEN 'RETRY after FAILED' END FROM upd\n  RETURNING id\n), aud AS (\n  INSERT INTO audit_log (entity_type, entity_id, action, actor, details)\n  SELECT 'purchase_order', id, 'PO_' || $2::text, $3::text, jsonb_build_object('new_status', status) FROM upd\n  RETURNING id\n)\nSELECT $1::bigint AS po_id,\n       COALESCE((SELECT status FROM upd), 'NO_CHANGE') AS outcome,\n       (SELECT status FROM target) AS previous_status;",
+        "options": {
+          "queryReplacement": "={{ [$('Parse Callback').first().json.po_id, $('Parse Callback').first().json.action, $('Parse Callback').first().json.manager_id, $('Parse Callback').first().json.manager_name] }}"
+        }
+      },
+      "id": "ff40705b-514e-468a-897b-4545a96a7330",
+      "name": "Decide PO (Atomic)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1216,
+        160
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notesInFlow": true,
+      "credentials": {
+        "postgres": {
+          "id": "QW0nNcSr9cAm610V",
+          "name": "Postgres account 3"
+        }
+      },
+      "notes": "One statement: lock row, check the status, change it, write approvals + audit_log. A double click returns NO_CHANGE and does nothing."
+    },
+    {
+      "parameters": {
+        "resource": "callback",
+        "queryId": "={{ $('Parse Callback').first().json.callback_id }}",
+        "additionalFields": {
+          "show_alert": false,
+          "text": "={{ ({APPROVED:'✅ تمت الموافقة — جاري الإرسال للمورد', REJECTED:'❌ تم رفض أمر الشراء', NO_CHANGE:'⚠️ تم اتخاذ قرار بشأن هذا الأمر مسبقًا'})[$('Decide PO (Atomic)').first().json.outcome] || 'تم' }}"
+        }
+      },
+      "id": "8234b12c-4886-4b1c-b1a6-e0a681ba4c03",
+      "name": "Answer Callback",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1456,
+        160
+      ],
+      "webhookId": "1bcdff45-8459-45b3-b20c-0f2982034f40",
+      "credentials": {
+        "telegramApi": {
+          "id": "s0NPpULrDVaKlydx",
+          "name": "Vyse"
+        }
+      },
+      "disabled": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "119e972b-cf67-471b-bda4-b8fb7dfd35ec",
+                    "leftValue": "={{ $('Decide PO (Atomic)').first().json.outcome }}",
+                    "rightValue": "APPROVED",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "APPROVED"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "1e459afb-1f91-41e1-b562-d42a7582c6ed",
+                    "leftValue": "={{ $('Decide PO (Atomic)').first().json.outcome }}",
+                    "rightValue": "REJECTED",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "REJECTED"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "00174080-67af-4e21-8945-81af51233c53",
+      "name": "Outcome?",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1696,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Parse Callback').first().json.chat_id }}",
+        "text": "={{ '❌ تم رفض أمر الشراء ' + 'PO-' + String($('Parse Callback').first().json.po_id).padStart(5, '0') + ' بواسطة ' + $('Parse Callback').first().json.manager_name_html }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "378ed31a-0c2e-4875-9c13-09b33ff3a876",
+      "name": "Notify - Rejected",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1936,
+        320
+      ],
+      "webhookId": "51869b15-010d-4e59-a873-8274be8bef5b",
+      "credentials": {
+        "telegramApi": {
+          "id": "s0NPpULrDVaKlydx",
+          "name": "Vyse"
+        }
+      },
+      "disabled": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT po.id AS po_id, po.email_subject, po.email_body, po.po_html, po.summary,\n       s.name AS supplier_name, s.email AS supplier_email\n  FROM purchase_orders po\n  JOIN suppliers s ON s.id = po.supplier_id\n WHERE po.id = $1::bigint AND po.status = 'APPROVED';",
+        "options": {
+          "queryReplacement": "={{ [$('Parse Callback').first().json.po_id] }}"
+        }
+      },
+      "id": "97b73d45-830b-451f-bbc9-430f7b143d82",
+      "name": "Load PO For Email",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1936,
+        64
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notesInFlow": true,
+      "credentials": {
+        "postgres": {
+          "id": "QW0nNcSr9cAm610V",
+          "name": "Postgres account 3"
+        }
+      },
+      "notes": "Only returns a row while the status is APPROVED (nothing else can trigger an email)."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Make PDF Binary - turns the stored purchase-order HTML into a file Gotenberg can convert\nconst html = $input.first().json.po_html;\nif (!html || typeof html !== 'string') throw new Error('po_html is missing - cannot render the purchase order PDF');\nconst binary = await this.helpers.prepareBinaryData(Buffer.from(html, 'utf8'), 'index.html', 'text/html');\nreturn [{ json: { po_id: $input.first().json.po_id }, binary: { html: binary } }];\n"
+      },
+      "id": "bf2384ca-5bc2-4ff4-8cab-ad01dfc35a82",
+      "name": "Make PDF Binary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2176,
+        64
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://gotenberg:3000/forms/chromium/convert/html",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "files",
+              "inputDataFieldName": "html"
+            },
+            {
+              "name": "paperWidth",
+              "value": "8.27"
+            },
+            {
+              "name": "paperHeight",
+              "value": "11.7"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "pdf"
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "id": "00b6e3e5-82a9-412b-88c6-4758819fd79d",
+      "name": "Render PDF (Gotenberg)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2416,
+        64
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $('Load PO For Email').first().json.supplier_email }}",
+        "subject": "={{ $('Load PO For Email').first().json.email_subject }}",
+        "emailType": "text",
+        "message": "={{ $('Load PO For Email').first().json.email_body }}",
+        "options": {
+          "appendAttribution": false,
+          "attachmentsUi": {
+            "attachmentsBinary": [
+              {
+                "property": "pdf"
+              }
+            ]
+          }
+        }
+      },
+      "id": "9e61fd5a-dac2-4a6a-a89a-6d93537988be",
+      "name": "Send Email to Supplier",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        2688,
+        64
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "notesInFlow": true,
+      "webhookId": "51171678-5a78-4fc6-b1b1-50c075439532",
+      "disabled": true,
+      "onError": "continueErrorOutput",
+      "notes": "DISABLED until Gmail is connected. While disabled, the flow continues as if the email was sent (so you can test the states)."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH upd AS (\n  UPDATE purchase_orders SET status = 'SENT' WHERE id = $1::bigint AND status = 'APPROVED' RETURNING id\n)\nINSERT INTO audit_log (entity_type, entity_id, action, actor, details)\nSELECT 'purchase_order', id, 'PO_SENT', 'WF3b', jsonb_build_object('to', $2::text) FROM upd\nRETURNING id;",
+        "options": {
+          "queryReplacement": "={{ [$('Parse Callback').first().json.po_id, $('Load PO For Email').first().json.supplier_email] }}"
+        }
+      },
+      "id": "53177daf-2aae-402b-8586-f706f460a81a",
+      "name": "Mark SENT",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2944,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "QW0nNcSr9cAm610V",
+          "name": "Postgres account 3"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Parse Callback').first().json.chat_id }}",
+        "text": "={{ '📨 تم إرسال أمر الشراء ' + 'PO-' + String($('Parse Callback').first().json.po_id).padStart(5, '0') + ' إلى المورد ' + String($('Load PO For Email').first().json.supplier_name).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "2293f6ed-232b-4ee3-b4e0-e75bc43d3bdb",
+      "name": "Notify - Sent",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        3184,
+        0
+      ],
+      "webhookId": "11e45fd0-37ba-44de-9ec4-074bfa2e46da",
+      "credentials": {
+        "telegramApi": {
+          "id": "s0NPpULrDVaKlydx",
+          "name": "Vyse"
+        }
+      },
+      "disabled": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "errorMessage": "={{ 'WF3b CRITICAL PO_SENT_NOT_RECORDED po=' + $('Parse Callback').first().json.po_id + ' - email WAS sent; DO NOT resend, reconcile manually' }}"
+      },
+      "id": "b64546ee-15e9-4882-9dc2-68e3d23bff00",
+      "name": "Raise Error - SENT Not Recorded",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        3184,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH upd AS (\n  UPDATE purchase_orders SET status = 'FAILED' WHERE id = $1::bigint AND status = 'APPROVED' RETURNING id\n)\nINSERT INTO audit_log (entity_type, entity_id, action, actor, details)\nSELECT 'purchase_order', id, 'PO_SEND_FAILED', 'WF3b', jsonb_build_object('error', $2::text) FROM upd\nRETURNING id;",
+        "options": {
+          "queryReplacement": "={{ [$('Parse Callback').first().json.po_id, String($json.error?.message ?? JSON.stringify($json.error ?? 'unknown')).slice(0, 300)] }}"
+        }
+      },
+      "id": "65b0bf6d-0515-4025-9943-da4b751382f9",
+      "name": "Mark Failed",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2944,
+        320
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "QW0nNcSr9cAm610V",
+          "name": "Postgres account 3"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Parse Callback').first().json.chat_id }}",
+        "text": "={{ '⚠️ فشل إرسال أمر الشراء ' + 'PO-' + String($('Parse Callback').first().json.po_id).padStart(5, '0') + ' إلى المورد. يمكنك إعادة المحاولة:' }}",
+        "replyMarkup": "inlineKeyboard",
+        "inlineKeyboard": {
+          "rows": [
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "🔁 إعادة الإرسال",
+                    "additionalFields": {
+                      "callback_data": "={{ 'po:RETRY:' + $('Parse Callback').first().json.po_id }}"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "acfaf602-280e-4307-9aec-c1c53a291a30",
+      "name": "Notify - Send Failed",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        3184,
+        320
+      ],
+      "webhookId": "eb0efe7e-78fd-44ae-b645-32da25dbee79",
+      "credentials": {
+        "telegramApi": {
+          "id": "s0NPpULrDVaKlydx",
+          "name": "Vyse"
+        }
+      },
+      "disabled": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "errorMessage": "={{ 'WF3b CRITICAL PO_SEND_FAILED po=' + $('Parse Callback').first().json.po_id }}"
+      },
+      "id": "e50ff5a6-9b76-4f31-84aa-28358dce4a5d",
+      "name": "Raise Error - PO Send Failed",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        3424,
+        320
+      ]
+    }
+  ],
+  "pinData": {
+    "Manual Test Trigger": [
+      {
+        "json": {
+          "callback_query": {
+            "id": "test-2",
+            "data": "po:APPROVE:2",
+            "from": {
+              "id": 999,
+              "first_name": "Manager",
+              "last_name": "One"
+            },
+            "message": {
+              "message_id": 1,
+              "chat": {
+                "id": 0
+              }
+            }
+          }
+        }
+      }
+    ]
+  },
+  "connections": {
+    "Telegram Trigger - Decision": {
+      "main": [
+        [
+          {
+            "node": "Parse Callback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Test Trigger": {
+      "main": [
+        [
+          {
+            "node": "Parse Callback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Callback": {
+      "main": [
+        [
+          {
+            "node": "Is PO Callback?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is PO Callback?": {
+      "main": [
+        [
+          {
+            "node": "Check Manager",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Manager": {
+      "main": [
+        [
+          {
+            "node": "Manager Allowed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manager Allowed?": {
+      "main": [
+        [
+          {
+            "node": "Decide PO (Atomic)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Denied",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Denied": {
+      "main": [
+        [
+          {
+            "node": "Answer Callback - Denied",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decide PO (Atomic)": {
+      "main": [
+        [
+          {
+            "node": "Answer Callback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Answer Callback": {
+      "main": [
+        [
+          {
+            "node": "Outcome?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Outcome?": {
+      "main": [
+        [
+          {
+            "node": "Load PO For Email",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Notify - Rejected",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load PO For Email": {
+      "main": [
+        [
+          {
+            "node": "Make PDF Binary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Make PDF Binary": {
+      "main": [
+        [
+          {
+            "node": "Render PDF (Gotenberg)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Render PDF (Gotenberg)": {
+      "main": [
+        [
+          {
+            "node": "Send Email to Supplier",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Email to Supplier": {
+      "main": [
+        [
+          {
+            "node": "Mark SENT",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark SENT": {
+      "main": [
+        [
+          {
+            "node": "Notify - Sent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Raise Error - SENT Not Recorded",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Failed": {
+      "main": [
+        [
+          {
+            "node": "Notify - Send Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify - Send Failed": {
+      "main": [
+        [
+          {
+            "node": "Raise Error - PO Send Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "d5a8e623-a3f3-4442-8825-bcaced2f1ee1",
+  "meta": {
+    "instanceId": "dbd2aab8bc63b2ccf4ce4bfec471f076db2943fc59fc019295a95cbb85226bd5"
+  },
+  "nodeGroups": [],
+  "id": "p6f0QfiGfDVjWvIM",
+  "tags": []
+}
