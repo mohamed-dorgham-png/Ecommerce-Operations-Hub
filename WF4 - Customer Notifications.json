@@ -1,0 +1,1103 @@
+{
+  "name": "WF4 - Customer Notifications",
+  "nodes": [
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "id": "a4fb1ad4-72e5-4ee6-817b-81f7fa5bbdd1",
+      "name": "Execute Workflow Trigger",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        496
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "wf4/order-status",
+        "authentication": "headerAuth",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "4f533df4-3598-4aec-9445-621cf2503b2a",
+      "name": "Webhook - Employee Status Update",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        720
+      ],
+      "webhookId": "ab29a30b-7878-4ace-ac1f-aba2e4938d51",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "8tUEjnpPmr45WfNY",
+          "name": "E-comerch"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Validate Input — يخدم الـ Execute Workflow Trigger والـ Webhook بنفس المنطق\nconst item = $input.first().json;\nconst hasBody = item.body && typeof item.body === 'object';\nconst raw = hasBody ? item.body : item;\nconst source = hasBody ? 'WEBHOOK' : 'EXECUTE_WORKFLOW';\nconst ALLOWED = ['CONFIRMED', 'SHIPPED', 'DELIVERED'];\nconst errors = [];\n\nlet orderId = null;\nconst rawId = raw.order_id;\nif (rawId === undefined || rawId === null || String(rawId).trim() === '') {\n  errors.push('order_id مطلوب');\n} else if (!/^[0-9]{1,15}$/.test(String(rawId).trim()) || parseInt(rawId, 10) <= 0) {\n  errors.push('order_id لازم يكون رقم صحيح موجب');\n} else {\n  orderId = parseInt(String(rawId).trim(), 10);\n}\n\nconst eventType = String(raw.event_type ?? '').trim().toUpperCase();\nif (!eventType) errors.push('event_type مطلوب');\nelse if (!ALLOWED.includes(eventType)) errors.push('event_type لازم يكون واحد من: ' + ALLOWED.join(', '));\n\nreturn [{ json: {\n  valid: errors.length === 0,\n  errors,\n  order_id: orderId,\n  event_type: eventType || null,\n  notification_key: errors.length === 0 ? `${orderId}:${eventType}` : null,\n  source\n}}];\n"
+      },
+      "id": "09d99304-cf2a-47db-8bf8-17e93da050c2",
+      "name": "Validate Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        256,
+        608
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "c408aed6-64af-4806-80a6-b2c4288378b6",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "ab4190af-b22b-4d3a-a982-a80fd4fc12c4",
+      "name": "Input Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        496,
+        608
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "00a33eda-21d3-41ce-b22b-6a9debd37c95",
+              "name": "status",
+              "value": "INVALID_INPUT",
+              "type": "string"
+            },
+            {
+              "id": "6c62bda2-a92d-4a3f-a09c-ec9a92be34be",
+              "name": "order_id",
+              "value": "={{ $json.order_id }}",
+              "type": "string"
+            },
+            {
+              "id": "004731c4-7aa7-4018-9e15-04ad9bce2cbd",
+              "name": "event_type",
+              "value": "={{ $json.event_type }}",
+              "type": "string"
+            },
+            {
+              "id": "a0633a86-a9f0-4565-a3b7-1d09ca693c66",
+              "name": "notification_id",
+              "value": "",
+              "type": "string"
+            },
+            {
+              "id": "0cb1422c-9918-4f8d-9374-5ce49272a1f9",
+              "name": "channel",
+              "value": "",
+              "type": "string"
+            },
+            {
+              "id": "3e3f2192-a1ce-4d63-b8fa-488aa3f4c29d",
+              "name": "detail",
+              "value": "={{ $json.errors.join('; ') }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "424b0834-09c1-466c-815b-397304ee886c",
+      "name": "Result - Invalid Input",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        736,
+        768
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- ADAPT: عدّل أسماء الجداول/الأعمدة حسب سكيما الفريق\nSELECT\n  o.id            AS order_id,        -- ADAPT: orders.id\n  o.status        AS order_status,    -- ADAPT: orders.status\n  o.total_amount  AS total_amount,    -- ADAPT: orders.total_amount\n  c.id            AS customer_id,     -- ADAPT: customers.id\n  c.name          AS customer_name,   -- ADAPT\n  c.phone         AS phone,\n  c.email         AS email,\n  c.telegram_opt_in  AS telegram_opt_in,\n  c.telegram_chat_id AS telegram_chat_id,\n  COALESCE(\n    json_agg(json_build_object('name', p.name, 'quantity', oi.quantity, 'unit_price', oi.unit_price) ORDER BY oi.id)\n      FILTER (WHERE oi.id IS NOT NULL),\n    '[]'::json) AS items\nFROM orders o                                            -- ADAPT\nLEFT JOIN customers   c  ON c.id = o.customer_id         -- ADAPT: orders.customer_id\nLEFT JOIN order_items oi ON oi.order_id = o.id           -- ADAPT: order_items\nLEFT JOIN products    p  ON p.id = oi.product_id         -- ADAPT: order_items.product_id (أو sku)\nWHERE o.id = $1::bigint\nGROUP BY o.id, c.id;",
+        "options": {
+          "queryReplacement": "={{ [$json.order_id] }}"
+        }
+      },
+      "id": "a6c4d6e9-eeec-4834-b68e-8b28360613e2",
+      "name": "Get Order and Customer",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        736,
+        496
+      ],
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "QW0nNcSr9cAm610V",
+          "name": "Postgres account 3"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "0f0c30d7-1b63-4eb2-8588-7810b3d0b112",
+              "leftValue": "={{ !!($json.order_id && $json.customer_id) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "521e131d-efe9-4e8a-85bb-48c3e17442f6",
+      "name": "Order and Customer Found?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        976,
+        496
+      ]
+    },
+    {
+      "parameters": {
+        "errorMessage": "={{ 'WF4 ORDER_OR_CUSTOMER_NOT_FOUND order_id=' + $('Validate Input').first().json.order_id + ' event=' + $('Validate Input').first().json.event_type }}"
+      },
+      "id": "7e2b3c30-3752-420f-9a8e-2a10ceb37109",
+      "name": "Raise Error - Order or Customer Not Found",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1216,
+        656
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build Arabic Message — قوالب ثابتة (بدون AI). عدّل القوالب من الكائن TEMPLATES فقط.\nconst order = $input.first().json;              // ناتج Get Order and Customer\nconst v = $('Validate Input').first().json;     // order_id + event_type + notification_key\n\nconst TEMPLATES = {\n  CONFIRMED:\n`مرحبًا {{customer_name}} ❤️\n\nتم تأكيد طلبك رقم #{{order_id}} بنجاح!\n\nتفاصيل الطلب:\n{{products_list}}\n\nإجمالي الطلب: {{total_amount}}\n\nشكرًا لثقتك فينا!`,\n  SHIPPED:\n`أهلًا {{customer_name}}!\n\nطلبك رقم #{{order_id}} خرج للشحن بالفعل 🚚\n\nنتمنى إن طلبك يوصلك بسرعة وبأفضل حالة.`,\n  DELIVERED:\n`أهلًا {{customer_name}} ❤️\n\nتم تسليم طلبك رقم #{{order_id}} بنجاح!\n\nنتمنى تكون تجربتك معانا ممتازة.\n\nشكرًا لاختيارك متجرنا!`\n};\n\nconst SUBJECTS = {\n  CONFIRMED: 'تأكيد طلبك رقم #{{order_id}}',\n  SHIPPED: 'طلبك رقم #{{order_id}} خرج للشحن',\n  DELIVERED: 'تم تسليم طلبك رقم #{{order_id}}'\n};\nconst CURRENCY = 'جنيه';\n\nconst fmt = (n) => Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });\nconst render = (tpl, vars) => tpl.replace(/\\{\\{(\\w+)\\}\\}/g, (_, k) => (vars[k] ?? ''));\n\nconst items = Array.isArray(order.items) ? order.items : [];\nconst productsList = items.length\n  ? items.map(i => {\n      const name = (i.name && String(i.name).trim()) || 'منتج';\n      const qty = Number(i.quantity) || 1;\n      const price = Number(i.unit_price);\n      const linePart = Number.isFinite(price) && i.unit_price !== null ? ` — ${fmt(price * qty)} ${CURRENCY}` : '';\n      return `• ${name} × ${qty}${linePart}`;\n    }).join('\\n')\n  : '(تفاصيل المنتجات غير متاحة)';\n\nconst totalNum = Number(order.total_amount);\nconst totalAmount = (order.total_amount !== null && order.total_amount !== undefined && Number.isFinite(totalNum))\n  ? `${fmt(totalNum)} ${CURRENCY}` : 'غير متاح';\n\nconst customerName = (order.customer_name && String(order.customer_name).trim()) || 'عميلنا العزيز';\n\nconst vars = {\n  customer_name: customerName,\n  order_id: v.order_id,\n  products_list: productsList,\n  total_amount: totalAmount\n};\n\nconst email = order.email ? String(order.email).trim() : '';\nconst emailValid = /^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$/.test(email);\nconst chatId = order.telegram_chat_id !== null && order.telegram_chat_id !== undefined ? String(order.telegram_chat_id).trim() : '';\nconst optIn = order.telegram_opt_in === true || order.telegram_opt_in === 'true' || order.telegram_opt_in === 't';\nconst telegramAvailable = optIn && chatId !== '';\n\nconst planned = telegramAvailable ? 'TELEGRAM' : (emailValid ? 'GMAIL' : 'NONE');\n\nreturn [{ json: {\n  order_id: v.order_id,\n  event_type: v.event_type,\n  notification_key: v.notification_key,\n  source: v.source,\n  order_status: order.order_status ?? null,\n  customer_id: order.customer_id,\n  customer_name: customerName,\n  email: emailValid ? email : '',\n  email_valid: emailValid,\n  telegram_chat_id: chatId,\n  telegram_available: telegramAvailable,\n  planned_channel: planned,\n  message: render(TEMPLATES[v.event_type], vars),\n  email_subject: render(SUBJECTS[v.event_type], vars)\n}}];\n"
+      },
+      "id": "0c66933d-1961-45f7-9848-6c298eda6687",
+      "name": "Build Arabic Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1216,
+        416
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH ins AS (\n  INSERT INTO notifications (order_id, event_type, notification_key, status, message)\n  VALUES ($1::bigint, $2::text, $3::text, 'PENDING', $4::text)\n  ON CONFLICT (notification_key) DO NOTHING\n  RETURNING id\n), rec AS (\n  UPDATE notifications n\n     SET status = 'PENDING', message = $4::text, error_message = NULL, updated_at = now()\n   WHERE n.notification_key = $3::text\n     AND n.status = 'FAILED'\n     AND NOT EXISTS (SELECT 1 FROM ins)\n  RETURNING n.id\n)\nSELECT id, 'NEW'::text AS claim, 'PENDING'::text AS current_status FROM ins\nUNION ALL\nSELECT id, 'RECOVERED', 'PENDING' FROM rec\nUNION ALL\nSELECT n.id, 'DUPLICATE', n.status FROM notifications n\n WHERE n.notification_key = $3::text\n   AND NOT EXISTS (SELECT 1 FROM ins) AND NOT EXISTS (SELECT 1 FROM rec);",
+        "options": {
+          "queryReplacement": "={{ [$json.order_id, $json.event_type, $json.notification_key, $json.message] }}"
+        }
+      },
+      "id": "8f5d1edc-156e-46bc-a459-2c0e496d71c3",
+      "name": "Insert Notification (Dedup)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1456,
+        416
+      ],
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notesInFlow": true,
+      "credentials": {
+        "postgres": {
+          "id": "QW0nNcSr9cAm610V",
+          "name": "Postgres account 3"
+        }
+      },
+      "notes": "Atomic claim: INSERT ON CONFLICT DO NOTHING + recover FAILED only. SENT/PENDING/MANUAL never re-sent."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "0d2b5300-8e05-4455-aee3-8b44dcd4c62e",
+              "leftValue": "={{ ['NEW','RECOVERED'].includes($json.claim) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "f33069fe-9245-497f-982a-51f23877422e",
+      "name": "Is New Notification?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1696,
+        416
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "e034c830-8c96-42e3-a4cc-3af32397b893",
+              "name": "status",
+              "value": "DUPLICATE_SKIPPED",
+              "type": "string"
+            },
+            {
+              "id": "c2334426-c773-4b7a-8db4-2c33ebb1f8e8",
+              "name": "order_id",
+              "value": "={{ $('Validate Input').first().json.order_id }}",
+              "type": "string"
+            },
+            {
+              "id": "07587689-7d0f-4b14-9e46-f994b0869f36",
+              "name": "event_type",
+              "value": "={{ $('Validate Input').first().json.event_type }}",
+              "type": "string"
+            },
+            {
+              "id": "b0a2fe4c-eb74-48bb-886a-23746f3e8a61",
+              "name": "notification_id",
+              "value": "={{ $json.id ?? '' }}",
+              "type": "string"
+            },
+            {
+              "id": "54f5a4bc-5e2c-4c23-81e1-aacaf3954527",
+              "name": "channel",
+              "value": "",
+              "type": "string"
+            },
+            {
+              "id": "1f1c107c-6d1f-486f-a596-99ce419e9704",
+              "name": "detail",
+              "value": "={{ 'Existing notification status: ' + ($json.current_status ?? 'unknown/in-flight') }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "8d9b271e-13fe-486d-b791-dd6b732cee7b",
+      "name": "Result - Duplicate Skipped",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1936,
+        608
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Attach Context — يرجّع بيانات الرسالة الكاملة + id الإشعار اللي الـ DB رجّعه\n// (تنفيذ واحد = أوردر واحد، علشان كده بنستخدم .first())\nconst ctx = $('Build Arabic Message').first().json;\nconst claim = $input.first().json;\nreturn [{ json: { ...ctx, notification_id: claim.id, claim: claim.claim } }];\n"
+      },
+      "id": "044df427-12a7-47ad-9135-16b2f64b2204",
+      "name": "Attach Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1936,
+        336
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "id": "2d102fde-e411-469b-8a11-337b08a3caee",
+                    "leftValue": "={{ $json.planned_channel }}",
+                    "rightValue": "TELEGRAM",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "TELEGRAM"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "id": "944ed818-455e-4082-970b-34329578f368",
+                    "leftValue": "={{ $json.planned_channel }}",
+                    "rightValue": "GMAIL",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "GMAIL"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "id": "cc142b93-bd59-42a0-8656-0d5581a388ba",
+                    "leftValue": "={{ $json.planned_channel }}",
+                    "rightValue": "NONE",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "NONE"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "0fc4fe48-0862-41e7-b9ac-db0f6dc08fda",
+      "name": "Select Channel",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        2176,
+        336
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Attach Context').first().json.telegram_chat_id }}",
+        "text": "={{ $('Attach Context').first().json.message }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "5d2b600f-58ff-4d2c-a572-72eae7ca69c6",
+      "name": "Send Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2448,
+        96
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "webhookId": "c839e780-0e3d-4c89-a1a2-162295a089b5",
+      "credentials": {
+        "telegramApi": {
+          "id": "s0NPpULrDVaKlydx",
+          "name": "Vyse"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Prepare Fallback — تليجرام فشل 3 مرات (خرج من Error Output)\nconst e = $input.first().json.error ?? $input.first().json;\nconst text = (typeof e === 'string' ? e : (e.description || e.message || JSON.stringify(e))).toString().slice(0, 300);\nreturn [{ json: { telegram_error: text } }];\n"
+      },
+      "id": "86043e1a-2479-4ea7-9fef-28323d0202a9",
+      "name": "Prepare Fallback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2688,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "af20b27d-4ae2-4999-ba24-351a7236684b",
+              "leftValue": "={{ $('Attach Context').first().json.email_valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "0d39f085-a5c3-421d-bcb1-f5d59f4cfe13",
+      "name": "Email Available?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2896,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $('Attach Context').first().json.email }}",
+        "subject": "={{ $('Attach Context').first().json.email_subject }}",
+        "emailType": "text",
+        "message": "={{ $('Attach Context').first().json.message }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "6d4715b3-74f9-46e1-9ae7-742441a6a540",
+      "name": "Send Gmail",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        3136,
+        384
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "webhookId": "00aba27f-43d1-46cf-a2a5-a715eddc8317",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "q5R67PXUUhK5dVSS",
+          "name": "Gmail account"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Prepare SENT (Telegram)\nconst ctx = $('Attach Context').first().json;\nconst r = $input.first().json;\nconst msgId = r.result?.message_id ?? r.message_id ?? '';\nreturn [{ json: {\n  notification_id: ctx.notification_id,\n  channel: 'TELEGRAM',\n  provider_message_id: String(msgId),\n  note: ''\n}}];\n"
+      },
+      "id": "3bf4f340-fa82-4300-b2bc-16ae6fc460b4",
+      "name": "Prepare SENT (Telegram)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2688,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Prepare SENT (Gmail) — لو جينا من fallback نسجّل سبب فشل تليجرام في error_message كملاحظة\nconst ctx = $('Attach Context').first().json;\nconst r = $input.first().json;\nconst fb = $('Prepare Fallback').isExecuted ? $('Prepare Fallback').first().json.telegram_error : '';\nreturn [{ json: {\n  notification_id: ctx.notification_id,\n  channel: 'GMAIL',\n  provider_message_id: String(r.id ?? ''),\n  note: fb ? ('Telegram failed after 3 attempts: ' + fb) : ''\n}}];\n"
+      },
+      "id": "3fe93145-c554-46b7-ab27-649d82f1ad5e",
+      "name": "Prepare SENT (Gmail)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3376,
+        288
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE notifications\n   SET status = 'SENT',\n       channel = $2::text,\n       sent_at = now(),\n       provider_message_id = NULLIF($3::text, ''),\n       error_message = NULLIF($4::text, ''),\n       updated_at = now()\n WHERE id = $1::bigint\n   AND status = 'PENDING'\nRETURNING id, status, channel, sent_at;",
+        "options": {
+          "queryReplacement": "={{ [$json.notification_id, $json.channel, $json.provider_message_id, $json.note] }}"
+        }
+      },
+      "id": "0645cf22-1952-4b2e-808d-5bba56c0b85a",
+      "name": "Mark SENT",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3616,
+        96
+      ],
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "QW0nNcSr9cAm610V",
+          "name": "Postgres account 3"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "errorMessage": "={{ 'WF4 CRITICAL SENT_NOT_RECORDED notification_id=' + $('Attach Context').first().json.notification_id + ' order_id=' + $('Attach Context').first().json.order_id + ' event=' + $('Attach Context').first().json.event_type + ' - message may already be delivered. DO NOT resend; reconcile manually.' }}"
+      },
+      "id": "a6ddf32a-3c31-4055-98b8-ca156b02effb",
+      "name": "Raise Error - SENT Not Recorded",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        3856,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "ffc8c2b2-4a45-48f9-95be-87f06e86b90b",
+              "name": "status",
+              "value": "SENT",
+              "type": "string"
+            },
+            {
+              "id": "5d5637c7-1bb1-4e94-ad0b-00428b209b54",
+              "name": "order_id",
+              "value": "={{ $('Attach Context').first().json.order_id }}",
+              "type": "string"
+            },
+            {
+              "id": "77a73e8a-2312-4cd9-9fd6-a26c606256fb",
+              "name": "event_type",
+              "value": "={{ $('Attach Context').first().json.event_type }}",
+              "type": "string"
+            },
+            {
+              "id": "7cef069e-4ebb-4942-bb46-93051fd3e715",
+              "name": "notification_id",
+              "value": "={{ $('Attach Context').first().json.notification_id }}",
+              "type": "string"
+            },
+            {
+              "id": "62842d23-4057-43ec-8882-6fec48814012",
+              "name": "channel",
+              "value": "={{ $json.channel ?? '' }}",
+              "type": "string"
+            },
+            {
+              "id": "28214b49-2542-42d8-9e3f-88d40d980523",
+              "name": "detail",
+              "value": "OK",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "d42655e3-4ac4-4c62-905e-1e73c221838a",
+      "name": "Result - Sent",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        3856,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Prepare MANUAL — يحدد سبب التحويل للتدخل اليدوي (بدون بيانات حساسة)\nconst ctx = $('Attach Context').first().json;\nconst inp = $input.first().json;\nconst errText = (x) => {\n  const e = x?.error ?? x;\n  return (typeof e === 'string' ? e : (e?.description || e?.message || JSON.stringify(e))).toString().slice(0, 300);\n};\nconst gmailRan = $('Send Gmail').isExecuted;\nconst fallbackRan = $('Prepare Fallback').isExecuted;\nlet reason;\nif (gmailRan) {\n  reason = 'GMAIL_FAILED_AFTER_3_ATTEMPTS: ' + errText(inp);\n  if (fallbackRan) reason = 'TELEGRAM_FAILED_THEN_' + reason;\n} else if (fallbackRan) {\n  reason = 'TELEGRAM_FAILED_AFTER_3_ATTEMPTS_AND_NO_VALID_EMAIL: ' + $('Prepare Fallback').first().json.telegram_error;\n} else {\n  reason = 'NO_CHANNEL_AVAILABLE (no telegram opt-in/chat_id and no valid email)';\n}\nreturn [{ json: { notification_id: ctx.notification_id, reason } }];\n"
+      },
+      "id": "f0d3f06c-b89a-485b-8b6d-f7008edf2745",
+      "name": "Prepare MANUAL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3616,
+        624
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH upd AS (\n  UPDATE notifications\n     SET status = 'MANUAL', error_message = $2::text, updated_at = now()\n   WHERE id = $1::bigint AND status = 'PENDING'\n  RETURNING id, order_id, event_type, message\n)\nINSERT INTO manual_tasks (notification_id, order_id, event_type, reason, message, status)\nSELECT id, order_id, event_type, $2::text, message, 'OPEN' FROM upd\nON CONFLICT (notification_id) DO NOTHING\nRETURNING id AS manual_task_id, notification_id;",
+        "options": {
+          "queryReplacement": "={{ [$json.notification_id, $json.reason] }}"
+        }
+      },
+      "id": "ddecdca5-bf95-460b-b763-2023de30a751",
+      "name": "Mark MANUAL + Create Task",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3856,
+        624
+      ],
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "QW0nNcSr9cAm610V",
+          "name": "Postgres account 3"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "REPLACE_WITH_STAFF_TELEGRAM_CHAT_ID",
+        "text": "={{ '🔔 إشعار محتاج متابعة يدوية\\nالطلب: #' + $('Attach Context').first().json.order_id + '\\nالحدث: ' + $('Attach Context').first().json.event_type + '\\nالسبب: ' + $('Prepare MANUAL').first().json.reason + '\\nرقم الإشعار: ' + $('Attach Context').first().json.notification_id + '\\nراجع جدول manual_tasks.' }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "ab0d3a79-b5df-4078-a0b5-ce9aeab4b07d",
+      "name": "Telegram - Alert Staff",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        4096,
+        624
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "webhookId": "503234ad-dddb-48e1-b442-8203e545b9b0",
+      "credentials": {
+        "telegramApi": {
+          "id": "s0NPpULrDVaKlydx",
+          "name": "Vyse"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "5155ffb9-bbf5-4742-bacf-91325bd7c1b5",
+              "name": "status",
+              "value": "MANUAL",
+              "type": "string"
+            },
+            {
+              "id": "68193676-28f8-4e63-8d62-043596ddef2f",
+              "name": "order_id",
+              "value": "={{ $('Attach Context').first().json.order_id }}",
+              "type": "string"
+            },
+            {
+              "id": "aeaef93b-4d11-43bd-80b9-a89ff0440c0d",
+              "name": "event_type",
+              "value": "={{ $('Attach Context').first().json.event_type }}",
+              "type": "string"
+            },
+            {
+              "id": "22dc1083-5f61-44f0-a368-08420da3cd41",
+              "name": "notification_id",
+              "value": "={{ $('Attach Context').first().json.notification_id }}",
+              "type": "string"
+            },
+            {
+              "id": "88f2a318-8c46-4e6a-ae8b-3696e534ccfa",
+              "name": "channel",
+              "value": "",
+              "type": "string"
+            },
+            {
+              "id": "380bfc87-1153-4370-ba88-ad0dd6b8bc9b",
+              "name": "detail",
+              "value": "={{ $('Prepare MANUAL').first().json.reason }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "5681f7b1-8ec4-4d16-9b7f-a47aa580846b",
+      "name": "Result - Manual",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        4336,
+        624
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Execute Workflow Trigger": {
+      "main": [
+        [
+          {
+            "node": "Validate Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook - Employee Status Update": {
+      "main": [
+        [
+          {
+            "node": "Validate Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Input": {
+      "main": [
+        [
+          {
+            "node": "Input Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Input Valid?": {
+      "main": [
+        [
+          {
+            "node": "Get Order and Customer",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Result - Invalid Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Order and Customer": {
+      "main": [
+        [
+          {
+            "node": "Order and Customer Found?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Order and Customer Found?": {
+      "main": [
+        [
+          {
+            "node": "Build Arabic Message",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Raise Error - Order or Customer Not Found",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Arabic Message": {
+      "main": [
+        [
+          {
+            "node": "Insert Notification (Dedup)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Notification (Dedup)": {
+      "main": [
+        [
+          {
+            "node": "Is New Notification?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is New Notification?": {
+      "main": [
+        [
+          {
+            "node": "Attach Context",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Result - Duplicate Skipped",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach Context": {
+      "main": [
+        [
+          {
+            "node": "Select Channel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Select Channel": {
+      "main": [
+        [
+          {
+            "node": "Send Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Gmail",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare MANUAL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Telegram": {
+      "main": [
+        [
+          {
+            "node": "Prepare SENT (Telegram)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Fallback": {
+      "main": [
+        [
+          {
+            "node": "Email Available?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email Available?": {
+      "main": [
+        [
+          {
+            "node": "Send Gmail",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare MANUAL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Gmail": {
+      "main": [
+        [
+          {
+            "node": "Prepare SENT (Gmail)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare MANUAL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare SENT (Telegram)": {
+      "main": [
+        [
+          {
+            "node": "Mark SENT",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare SENT (Gmail)": {
+      "main": [
+        [
+          {
+            "node": "Mark SENT",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark SENT": {
+      "main": [
+        [
+          {
+            "node": "Result - Sent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Raise Error - SENT Not Recorded",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare MANUAL": {
+      "main": [
+        [
+          {
+            "node": "Mark MANUAL + Create Task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark MANUAL + Create Task": {
+      "main": [
+        [
+          {
+            "node": "Telegram - Alert Staff",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Telegram - Alert Staff": {
+      "main": [
+        [
+          {
+            "node": "Result - Manual",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "2c06c758-8f5d-48e9-8dc2-f7b98e7e6927",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "dbd2aab8bc63b2ccf4ce4bfec471f076db2943fc59fc019295a95cbb85226bd5"
+  },
+  "nodeGroups": [],
+  "id": "BRR7jPxrOY7cZFAF",
+  "tags": []
+}
