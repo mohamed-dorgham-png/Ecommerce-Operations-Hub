@@ -1,0 +1,813 @@
+{
+  "name": "WF3 - Supplier Purchase Orders",
+  "nodes": [
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "id": "3b0cd235-f723-4d54-bd47-dd522a9e1197",
+      "name": "Execute Workflow Trigger",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        160
+      ],
+      "notesInFlow": true,
+      "notes": "Called by WF2. Input is ignored: WF3 reads the low-stock products from the DB."
+    },
+    {
+      "parameters": {},
+      "id": "fce2454f-06f3-4169-a689-405ebee56b67",
+      "name": "Manual Trigger (test)",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        336
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT s.id AS supplier_id,\n       COALESCE(s.name, 'بدون مورد') AS supplier_name,\n       s.email AS supplier_email,\n       CASE WHEN l.supplier_id IS NULL THEN 'NO_SUPPLIER'\n            WHEN NOT s.is_active THEN 'SUPPLIER_INACTIVE'\n            WHEN s.email IS NULL OR btrim(s.email) = '' THEN 'SUPPLIER_NO_EMAIL'\n       END AS skip_reason,\n       jsonb_agg(jsonb_build_object('product_id', l.product_id, 'sku', l.sku, 'name', l.name,\n                                    'quantity', l.reorder_qty, 'unit_cost', p.cost)\n                 ORDER BY l.name) AS items\n  FROM v_low_stock l\n  JOIN products p ON p.id = l.product_id\n  LEFT JOIN suppliers s ON s.id = l.supplier_id\n WHERE NOT EXISTS (SELECT 1 FROM po_items i WHERE i.product_id = l.product_id AND i.is_active)\n GROUP BY s.id, s.name, s.email, s.is_active, l.supplier_id\n ORDER BY s.id;",
+        "options": {}
+      },
+      "id": "709ccb02-776c-4647-855d-cf957b5a4759",
+      "name": "Find Needed Reorders",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        256,
+        240
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notesInFlow": true,
+      "credentials": {
+        "postgres": {
+          "id": "QW0nNcSr9cAm610V",
+          "name": "Postgres account 3"
+        }
+      },
+      "notes": "Low-stock products with NO open purchase order, grouped per supplier. 0 rows => nothing to do."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "1133381a-421d-4ac2-8ab1-cc18de0c42e2",
+              "leftValue": "={{ $json.skip_reason === null || $json.skip_reason === undefined }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "66ce9538-fcbf-410d-918c-3764ce88fbb0",
+      "name": "Supplier OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        416,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO audit_log (entity_type, entity_id, action, actor, details)\nSELECT 'supplier', NULLIF($1::text, '')::bigint, 'PO_SKIPPED', 'WF3',\n       jsonb_build_object('reason', $2::text, 'items', $3::jsonb, 'supplier_name', $4::text)\n WHERE NOT EXISTS (\n   SELECT 1 FROM audit_log\n    WHERE entity_type = 'supplier' AND action = 'PO_SKIPPED'\n      AND entity_id IS NOT DISTINCT FROM NULLIF($1::text, '')::bigint\n      AND created_at > now() - interval '24 hours')\nRETURNING id, $2::text AS skip_reason, $4::text AS supplier_name, $3::jsonb AS items;",
+        "options": {
+          "queryReplacement": "={{ [$json.supplier_id ?? '', $json.skip_reason, JSON.stringify($json.items), String($json.supplier_name ?? '')] }}"
+        }
+      },
+      "id": "9b7c15fb-3c31-4e48-942f-eb700c6ecd6f",
+      "name": "Log Skipped Supplier",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        752,
+        368
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notesInFlow": true,
+      "credentials": {
+        "postgres": {
+          "id": "QW0nNcSr9cAm610V",
+          "name": "Postgres account 3"
+        }
+      },
+      "notes": "De-duplicated per supplier per 24h, so WF2's 30-minute cycles do not spam."
+    },
+    {
+      "parameters": {
+        "chatId": "REPLACE_WITH_MANAGERS_CHAT_ID",
+        "text": "={{ '⚠️ تعذر إنشاء أمر شراء — السبب: ' + ({NO_SUPPLIER:'المنتج بدون مورد',SUPPLIER_INACTIVE:'المورد غير نشط',SUPPLIER_NO_EMAIL:'المورد بدون بريد إلكتروني'}[$json.skip_reason] || 'غير معروف') + '\\nالمورد: ' + String($json.supplier_name).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') + '\\nالأصناف: ' + $json.items.map(i => i.sku).join(', ') }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "5d60f1bb-ff61-457e-9f48-4d7ae14310a3",
+      "name": "Notify Skipped Supplier",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        992,
+        368
+      ],
+      "notesInFlow": true,
+      "webhookId": "fdfa73ba-48e5-49e0-8cd5-44614ec63abf",
+      "credentials": {
+        "telegramApi": {
+          "id": "s0NPpULrDVaKlydx",
+          "name": "Vyse"
+        }
+      },
+      "disabled": true,
+      "onError": "continueRegularOutput",
+      "notes": "DISABLED until the Telegram bot exists."
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "f0b06225-96b8-4eaf-9124-55b9009336af",
+      "name": "Loop Over Items",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        736,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH po AS (\n  INSERT INTO purchase_orders (supplier_id) VALUES ($1::bigint) RETURNING id\n), ins AS (\n  INSERT INTO po_items (po_id, product_id, quantity, unit_cost)\n  SELECT po.id, (i->>'product_id')::bigint, (i->>'quantity')::int, NULLIF(i->>'unit_cost', '')::numeric\n    FROM po, jsonb_array_elements($2::jsonb) AS i\n  RETURNING product_id\n)\nSELECT po.id AS po_id, (SELECT count(*) FROM ins) AS item_count,\n       $1::bigint AS supplier_id, s.name AS supplier_name, s.email AS supplier_email, $2::jsonb AS items\n  FROM po JOIN suppliers s ON s.id = $1::bigint;",
+        "options": {
+          "queryReplacement": "={{ [$json.supplier_id, JSON.stringify($json.items)] }}"
+        }
+      },
+      "id": "f7299c42-571d-4ed9-ad57-208cc4017f1a",
+      "name": "Create Draft PO",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        976,
+        112
+      ],
+      "notesInFlow": true,
+      "credentials": {
+        "postgres": {
+          "id": "QW0nNcSr9cAm610V",
+          "name": "Postgres account 3"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "notes": "Atomic: PO + items in one statement. If another run already holds a product, the unique index rejects it and this supplier is skipped (next WF2 cycle re-checks)."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Prepare Draft Data - everything below comes from the DATABASE (never from the AI)\nconst row = $input.first().json;     // output of \"Create Draft PO\": po_id + supplier + items (no cross-node lookups)\nconst poId = Number(row.po_id);\nconst po_number = 'PO-' + String(poId).padStart(5, '0');\n\nconst items = (row.items || []).map(i => {\n  const quantity = Number(i.quantity);\n  const unit_cost = (i.unit_cost === null || i.unit_cost === undefined || i.unit_cost === '') ? null : Number(i.unit_cost);\n  return { product_id: i.product_id, sku: String(i.sku).toUpperCase(), name: String(i.name), quantity,\n           unit_cost, line_total: unit_cost === null ? null : Math.round(unit_cost * quantity * 100) / 100 };\n});\nconst has_all_costs = items.length > 0 && items.every(i => i.unit_cost !== null);\nconst total = has_all_costs ? Math.round(items.reduce((s, i) => s + i.line_total, 0) * 100) / 100 : null;\nconst money = (n) => n === null ? '—' : Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });\n\nconst fallback = {\n  subject: `أمر شراء رقم ${po_number}`,\n  body: [\n    `السادة / ${row.supplier_name}،`,\n    `تحية طيبة وبعد،`,\n    ``,\n    `نرجو التكرم بتوريد الأصناف التالية وفق أمر الشراء رقم ${po_number}:`,\n    ...items.map(i => `- ${i.name} (${i.sku}) — الكمية: ${i.quantity}`),\n    ``,\n    `مرفق ملف PDF بتفاصيل الأمر. برجاء تأكيد الاستلام وموعد التوريد المتوقع.`,\n    ``,\n    `وتفضلوا بقبول فائق الاحترام،`,\n    `قسم المشتريات`\n  ].join('\\n'),\n  summary: `أمر شراء ${po_number} للمورد ${row.supplier_name}: ${items.length} صنف` + (has_all_costs ? ` بإجمالي ${money(total)} جنيه` : '')\n};\n\n// The AI only ever sees non-personal business data: supplier company name, product names/SKUs, quantities.\nconst llm_prompt = [\n  `اكتب بريدًا إلكترونيًا رسميًا مهذبًا وقصيرًا (من 4 إلى 7 أسطر) بالعربية إلى المورد \"${row.supplier_name}\" لطلب توريد الأصناف التالية ضمن أمر الشراء رقم ${po_number}.`,\n  `الأصناف (JSON): ${JSON.stringify(items.map(i => ({ sku: i.sku, name: i.name, quantity: i.quantity })))}`,\n  `القواعد:`,\n  `- اذكر رقم أمر الشراء ${po_number} في نص البريد.`,\n  `- لا تغيّر أي كمية ولا تضف أصنافًا أو أسعارًا أو مواعيد.`,\n  `- اذكر أن ملف PDF بالتفاصيل مرفق، واطلب تأكيد الاستلام.`,\n  `- وقّع باسم \"قسم المشتريات\".`,\n  `- في الحقل items أعد نفس الأكواد (sku) والكميات (quantity) كما هي تمامًا.`,\n  `- في الحقل summary اكتب سطرًا واحدًا يلخص الأمر للمدير.`\n].join('\\n');\n\nreturn [{ json: {\n  po_id: poId, po_number,\n  supplier_id: row.supplier_id, supplier_name: row.supplier_name, supplier_email: row.supplier_email,\n  items, total, has_all_costs, fallback, llm_prompt,\n  date_text: new Date().toLocaleDateString('en-GB', { timeZone: 'Africa/Cairo' })\n}}];\n"
+      },
+      "id": "9e5d9178-2e17-43df-8695-fa5f50f3c980",
+      "name": "Prepare Draft Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1216,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $('Prepare Draft Data').first().json.llm_prompt }}",
+        "hasOutputParser": true,
+        "messages": {
+          "messageValues": [
+            {
+              "message": "أنت مساعد مشتريات. اكتب نص البريد والملخص فقط. لا تخترع أي كميات أو أسعار أو تواريخ. أخرج JSON فقط وفق المخطط."
+            }
+          ]
+        }
+      },
+      "id": "76ea98d3-d54c-4e9c-aaff-1604bd9009d9",
+      "name": "Draft Email (LLM)",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.5,
+      "position": [
+        1424,
+        96
+      ],
+      "notesInFlow": true,
+      "disabled": true,
+      "onError": "continueRegularOutput",
+      "notes": "DISABLED: while disabled, WF3 uses the fixed Arabic template. Enable after adding the Anthropic credential (also enable the 2 sub-nodes). Any failure also falls back to the template."
+    },
+    {
+      "parameters": {
+        "schemaType": "manual",
+        "inputSchema": "{\"type\": \"object\", \"properties\": {\"subject\": {\"type\": \"string\"}, \"body\": {\"type\": \"string\"}, \"summary\": {\"type\": \"string\"}, \"items\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"sku\": {\"type\": \"string\"}, \"quantity\": {\"type\": \"number\"}}, \"required\": [\"sku\", \"quantity\"]}}}, \"required\": [\"subject\", \"body\", \"summary\", \"items\"]}"
+      },
+      "id": "65494d42-7447-4053-978d-3d8ced89e76f",
+      "name": "Structured Output Parser",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.2,
+      "position": [
+        1568,
+        640
+      ],
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Validate Draft - checks the AI output against the DB data; falls back to the fixed template on ANY mismatch.\nconst d = $('Prepare Draft Data').first().json;\nconst raw = $input.first().json || {};\n\nconst asObj = (v) => {\n  if (v && typeof v === 'object') return v;\n  if (typeof v === 'string') { try { return JSON.parse(v); } catch (e) { return null; } }\n  return null;\n};\nconst o = asObj(raw.output) || asObj(raw.text);        // Basic LLM Chain: output (parser) or text\nconst s = (v) => (typeof v === 'string' ? v.trim() : '');\n\nfunction llmIsValid(o) {\n  if (!o) return 'no_output';\n  const subject = s(o.subject), body = s(o.body), summary = s(o.summary);\n  if (!subject || subject.length > 150) return 'bad_subject';\n  if (body.length < 40 || body.length > 3000) return 'bad_body_length';\n  if (!summary || summary.length > 300) return 'bad_summary';\n  if (!body.includes(d.po_number)) return 'po_number_missing';\n  if (/https?:\\/\\/|www\\./i.test(body + subject)) return 'contains_link';\n  if (!Array.isArray(o.items) || o.items.length !== d.items.length) return 'items_count_mismatch';\n  const got = new Map();\n  for (const it of o.items) {\n    const sku = s(String(it && it.sku)).toUpperCase();\n    const q = Number(it && it.quantity);\n    if (got.has(sku)) return 'duplicate_sku';\n    got.set(sku, q);\n  }\n  for (const it of d.items) {\n    if (got.get(it.sku) !== it.quantity) return 'quantity_mismatch:' + it.sku;\n  }\n  return null;\n}\nconst problem = llmIsValid(o);\nconst used_fallback = problem !== null;\nconst email_subject = used_fallback ? d.fallback.subject : s(o.subject);\nconst email_body    = used_fallback ? d.fallback.body    : s(o.body);\nconst summary       = used_fallback ? d.fallback.summary : s(o.summary);\n\n// ---- The purchase order document: built ONLY from database values ----\nconst esc = (x) => String(x ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\"/g, '&quot;');\nconst money = (n) => n === null ? '—' : Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });\nconst rows = d.items.map((i, n) => `<tr><td>${n + 1}</td><td>${esc(i.sku)}</td><td>${esc(i.name)}</td><td>${i.quantity}</td><td>${money(i.unit_cost)}</td><td>${money(i.line_total)}</td></tr>`).join('');\nconst po_html = `<!doctype html><html lang=\"ar\" dir=\"rtl\"><head><meta charset=\"utf-8\"><title>${esc(d.po_number)}</title><style>\nbody{font-family:'Noto Naskh Arabic','Noto Sans Arabic','DejaVu Sans',Arial,sans-serif;color:#1a1a1a;margin:32px;font-size:14px}\nh1{margin:0 0 4px;font-size:26px} .meta{color:#555;margin-bottom:24px}\ntable{width:100%;border-collapse:collapse;margin-top:12px} th,td{border:1px solid #bbb;padding:8px;text-align:right}\nth{background:#f0f0f0} .total{margin-top:16px;text-align:left;font-size:16px;font-weight:bold}\n.foot{margin-top:40px;color:#666;font-size:12px}</style></head><body>\n<h1>أمر شراء</h1>\n<div class=\"meta\">رقم الأمر: <b>${esc(d.po_number)}</b><br>التاريخ: ${esc(d.date_text)}<br>المورد: <b>${esc(d.supplier_name)}</b></div>\n<table><thead><tr><th>#</th><th>الكود</th><th>الصنف</th><th>الكمية</th><th>سعر الوحدة</th><th>الإجمالي</th></tr></thead><tbody>${rows}</tbody></table>\n${d.has_all_costs ? `<div class=\"total\">إجمالي الأمر: ${money(d.total)} جنيه</div>` : `<div class=\"foot\">الأسعار غير محددة في هذا الأمر — برجاء إرسال عرض السعر.</div>`}\n<div class=\"foot\">صدر آليًا من نظام المشتريات — يُعتمد بعد موافقة المدير.</div></body></html>`;\n\nconst approval_text = `🧾 <b>أمر شراء جديد بانتظار موافقتك</b>\\nرقم الأمر: ${esc(d.po_number)}\\nالمورد: ${esc(d.supplier_name)}\\n${esc(summary)}` +\n  (used_fallback ? `\\n<i>(تم استخدام نص البريد الثابت)</i>` : '');\n\nreturn [{ json: {\n  po_id: d.po_id, po_number: d.po_number, supplier_name: d.supplier_name,\n  email_subject, email_body, summary, used_fallback, fallback_reason: problem,\n  po_html, approval_text\n}}];\n"
+      },
+      "id": "5c6bc5af-584f-4153-86ed-20c577c419d6",
+      "name": "Validate Draft",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1696,
+        96
+      ],
+      "notesInFlow": true,
+      "notes": "Checks the AI output against the DB (exact quantities, PO number, no links). Any mismatch => fixed template. The PO document is built from DB values only."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE purchase_orders\n   SET email_subject = $2::text, email_body = $3::text, summary = $4::text,\n       used_fallback = $5::boolean, po_html = $6::text, status = 'PENDING_APPROVAL'\n WHERE id = $1::bigint AND status = 'DRAFT'\nRETURNING id AS po_id, po_html;",
+        "options": {
+          "queryReplacement": "={{ [$json.po_id, $json.email_subject, $json.email_body, $json.summary, String($json.used_fallback), $json.po_html] }}"
+        }
+      },
+      "id": "626b468e-fe9a-452a-a534-2b4c73a26158",
+      "name": "Save Draft Content",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1936,
+        96
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "alwaysOutputData": true,
+      "notesInFlow": true,
+      "credentials": {
+        "postgres": {
+          "id": "QW0nNcSr9cAm610V",
+          "name": "Postgres account 3"
+        }
+      },
+      "notes": "Stores exactly what the manager will see, and moves DRAFT -> PENDING_APPROVAL BEFORE any button exists."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Make PDF Binary - turns the stored purchase-order HTML into a file Gotenberg can convert\nconst html = $input.first().json.po_html;\nif (!html || typeof html !== 'string') throw new Error('po_html is missing - cannot render the purchase order PDF');\nconst binary = await this.helpers.prepareBinaryData(Buffer.from(html, 'utf8'), 'index.html', 'text/html');\nreturn [{ json: { po_id: $input.first().json.po_id }, binary: { html: binary } }];\n"
+      },
+      "id": "ba9be62a-4757-47d9-ab61-56113ac5a22d",
+      "name": "Make PDF Binary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2176,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://gotenberg:3000/forms/chromium/convert/html",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "files",
+              "inputDataFieldName": "html"
+            },
+            {
+              "name": "paperWidth",
+              "value": "8.27"
+            },
+            {
+              "name": "paperHeight",
+              "value": "11.7"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "pdf"
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "id": "c37a70d2-dfee-44ad-a1e7-b3201f65cbf5",
+      "name": "Render PDF (Gotenberg)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2416,
+        96
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "notesInFlow": true,
+      "onError": "continueErrorOutput",
+      "notes": "Needs the Gotenberg container (see setup notes). If it fails after 3 tries, the manager still gets the approval message as text."
+    },
+    {
+      "parameters": {
+        "operation": "sendDocument",
+        "chatId": "REPLACE_WITH_MANAGERS_CHAT_ID",
+        "binaryData": true,
+        "binaryPropertyName": "pdf",
+        "replyMarkup": "inlineKeyboard",
+        "inlineKeyboard": {
+          "rows": [
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "✅ موافقة",
+                    "additionalFields": {
+                      "callback_data": "={{ 'po:APPROVE:' + $('Validate Draft').first().json.po_id }}"
+                    }
+                  },
+                  {
+                    "text": "❌ رفض",
+                    "additionalFields": {
+                      "callback_data": "={{ 'po:REJECT:' + $('Validate Draft').first().json.po_id }}"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "additionalFields": {
+          "caption": "={{ $('Validate Draft').first().json.approval_text }}",
+          "fileName": "={{ $('Validate Draft').first().json.po_number + '.pdf' }}",
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "7d190ade-fa06-4ff6-b372-01183c750ace",
+      "name": "Send Approval (PDF)",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2688,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notesInFlow": true,
+      "webhookId": "81ed45fc-ab86-47ad-b039-bd858e293a94",
+      "credentials": {
+        "telegramApi": {
+          "id": "s0NPpULrDVaKlydx",
+          "name": "Vyse"
+        }
+      },
+      "disabled": true,
+      "onError": "continueErrorOutput",
+      "notes": "DISABLED until the Telegram bot exists. Sends the PO PDF with Approve / Reject buttons."
+    },
+    {
+      "parameters": {
+        "chatId": "REPLACE_WITH_MANAGERS_CHAT_ID",
+        "text": "={{ $('Validate Draft').first().json.approval_text + '\\n⚠️ تعذر إنشاء ملف PDF — راجع التفاصيل قبل الموافقة' }}",
+        "replyMarkup": "inlineKeyboard",
+        "inlineKeyboard": {
+          "rows": [
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "✅ موافقة",
+                    "additionalFields": {
+                      "callback_data": "={{ 'po:APPROVE:' + $('Validate Draft').first().json.po_id }}"
+                    }
+                  },
+                  {
+                    "text": "❌ رفض",
+                    "additionalFields": {
+                      "callback_data": "={{ 'po:REJECT:' + $('Validate Draft').first().json.po_id }}"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "bf87cd03-6bee-4b10-a4bf-399604183597",
+      "name": "Send Approval (Text Only)",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2688,
+        256
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notesInFlow": true,
+      "webhookId": "9b455781-d645-4945-a341-924ee2f7a661",
+      "credentials": {
+        "telegramApi": {
+          "id": "s0NPpULrDVaKlydx",
+          "name": "Vyse"
+        }
+      },
+      "disabled": true,
+      "onError": "continueErrorOutput",
+      "notes": "Used only when the PDF could not be generated."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE purchase_orders\n   SET telegram_message_id = NULLIF($2::text, '')::bigint\n WHERE id = $1::bigint\nRETURNING id;",
+        "options": {
+          "queryReplacement": "={{ [$('Validate Draft').first().json.po_id, $json.result?.message_id ?? $json.message_id ?? ''] }}"
+        }
+      },
+      "id": "78f1ad82-28ba-4c3b-b682-fdb26ca6f63f",
+      "name": "Save Telegram Message ID",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3536,
+        400
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "QW0nNcSr9cAm610V",
+          "name": "Postgres account 3"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE purchase_orders SET status = 'CANCELLED'\n WHERE id = $1::bigint AND status = 'PENDING_APPROVAL'\nRETURNING id;",
+        "options": {
+          "queryReplacement": "={{ [$('Validate Draft').first().json.po_id] }}"
+        }
+      },
+      "id": "a32063dd-6309-424b-8113-dc94c06a3f05",
+      "name": "Cancel PO (Notify Failed)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2944,
+        416
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "alwaysOutputData": true,
+      "notesInFlow": true,
+      "credentials": {
+        "postgres": {
+          "id": "QW0nNcSr9cAm610V",
+          "name": "Postgres account 3"
+        }
+      },
+      "notes": "The manager could not be reached: cancel the PO so its products are released and the next WF2 cycle creates a fresh one."
+    },
+    {
+      "parameters": {
+        "errorMessage": "={{ 'WF3 CRITICAL APPROVAL_NOT_SENT po=' + $('Validate Draft').first().json.po_number + ' - PO cancelled, will be recreated next cycle' }}"
+      },
+      "id": "92682875-4333-4667-a555-f597349b37a1",
+      "name": "Raise Error - Approval Not Sent",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        3184,
+        416
+      ]
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "claude-haiku-5-5",
+          "mode": "id"
+        },
+        "options": {
+          "maxTokensToSample": 1024,
+          "temperature": 0.3
+        }
+      },
+      "id": "6cb13a5c-d94a-460f-9ec3-e9ea5bcb40bd",
+      "name": "Anthropic Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.3,
+      "position": [
+        1424,
+        320
+      ],
+      "notesInFlow": true,
+      "disabled": true,
+      "notes": "Any chat model works here (OpenAI, Gemini...). Swap it by deleting this node and connecting another to the chain."
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Execute Workflow Trigger": {
+      "main": [
+        [
+          {
+            "node": "Find Needed Reorders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Trigger (test)": {
+      "main": [
+        [
+          {
+            "node": "Find Needed Reorders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Needed Reorders": {
+      "main": [
+        [
+          {
+            "node": "Supplier OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Supplier OK?": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Skipped Supplier",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Skipped Supplier": {
+      "main": [
+        [
+          {
+            "node": "Notify Skipped Supplier",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Items": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Create Draft PO",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Draft PO": {
+      "main": [
+        [
+          {
+            "node": "Prepare Draft Data",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Draft Data": {
+      "main": [
+        [
+          {
+            "node": "Draft Email (LLM)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Draft Email (LLM)": {
+      "main": [
+        [
+          {
+            "node": "Validate Draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Structured Output Parser": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Draft Email (LLM)",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Draft": {
+      "main": [
+        [
+          {
+            "node": "Save Draft Content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Draft Content": {
+      "main": [
+        [
+          {
+            "node": "Make PDF Binary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Make PDF Binary": {
+      "main": [
+        [
+          {
+            "node": "Render PDF (Gotenberg)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Render PDF (Gotenberg)": {
+      "main": [
+        [
+          {
+            "node": "Send Approval (PDF)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Approval (Text Only)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Approval (PDF)": {
+      "main": [
+        [
+          {
+            "node": "Save Telegram Message ID",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Cancel PO (Notify Failed)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Approval (Text Only)": {
+      "main": [
+        [
+          {
+            "node": "Save Telegram Message ID",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Cancel PO (Notify Failed)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Telegram Message ID": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cancel PO (Notify Failed)": {
+      "main": [
+        [
+          {
+            "node": "Raise Error - Approval Not Sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anthropic Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Draft Email (LLM)",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "a566da64-a0de-47b4-9f51-73604a237266",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "dbd2aab8bc63b2ccf4ce4bfec471f076db2943fc59fc019295a95cbb85226bd5"
+  },
+  "nodeGroups": [],
+  "id": "55xfkNgedLJN8VIC",
+  "tags": []
+}
